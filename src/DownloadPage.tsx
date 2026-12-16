@@ -639,10 +639,7 @@ export default function DownloadPage() {
       <nav className="sticky top-0 z-10 border-b border-zinc-100 dark:border-zinc-900 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-sm px-6 py-4 flex items-center justify-between">
         <a href="/" className="flex items-center gap-2 hover:opacity-70 transition-opacity">
           <Clock size={20} />
-          <div className="flex flex-col leading-none">
-            <span className="font-semibold tracking-tight text-sm">Minimal Clock</span>
-            <span className="text-[10px] opacity-40 font-normal tracking-tight">aka Time.Ivaan.CC</span>
-          </div>
+          <span className="font-semibold tracking-tight text-sm">Minimal Clock</span>
         </a>
         <a href="/" className="text-sm font-medium px-4 py-2 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
           ← Back to app
@@ -653,7 +650,7 @@ export default function DownloadPage() {
         <div className="text-6xl mb-6">📲</div>
         <h1 className="text-4xl sm:text-5xl font-bold tracking-tight mb-4">Download the App</h1>
         <p className="text-lg opacity-50 leading-relaxed">
-          Time.Ivaan.CC is available on all platforms — as a native app or installed directly from your browser.
+          Minimal Clock is available on all platforms — as a native app or installed directly from your browser.
         </p>
       </div>
 
@@ -668,7 +665,7 @@ export default function DownloadPage() {
             : <PlatformCard key={p.id} platform={p} />
         )}
         <p className="text-center text-xs opacity-30 mt-4">
-          Once installed, Time.Ivaan.CC works offline and syncs your countdowns when you sign in.
+          Once installed, Minimal Clock works offline and syncs your countdowns when you sign in.
         </p>
       </div>
     </div>

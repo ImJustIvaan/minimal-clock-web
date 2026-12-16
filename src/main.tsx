@@ -4,6 +4,9 @@ import App from './App.tsx';
 import DownloadPage from './DownloadPage.tsx';
 import PrivacyPage from './PrivacyPage.tsx';
 import SupportPage from './SupportPage.tsx';
+import PricingPage from './PricingPage.tsx';
+import RefundPage from './RefundPage.tsx';
+import TermsPage from './TermsPage.tsx';
 import './index.css';
 
 // Minimal Clock moved from time.ivaan.cc to clock.gominimal.app. Send
@@ -21,7 +24,14 @@ if (window.location.hostname === OLD_HOST || window.location.hostname === `www.$
   window.location.replace(url.toString());
 } else {
   const path = window.location.pathname;
-  const Page = path === '/download' ? DownloadPage : path === '/privacy' ? PrivacyPage : path === '/support' ? SupportPage : App;
+  const Page =
+    path === '/download' ? DownloadPage :
+    path === '/privacy' ? PrivacyPage :
+    path === '/support' ? SupportPage :
+    path === '/pricing' ? PricingPage :
+    path === '/refund' ? RefundPage :
+    path === '/terms' ? TermsPage :
+    App;
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

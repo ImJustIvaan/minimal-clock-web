@@ -1,0 +1,171 @@
+import { useState } from 'react';
+import { Check, Clock } from 'lucide-react';
+
+const SUPPORT_EMAIL = 'minimalclock@ivaan.cc';
+
+const PRO_FEATURES = [
+  'Custom themes for the clock, timer, and stopwatch',
+  'Custom message and sound for the hourly notifier',
+  'Custom countdown themes, including a custom ending sound',
+  'Custom countdown animations',
+  'Custom countdown photos/backgrounds',
+];
+
+export default function PricingPage() {
+  const [isDarkMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('isDarkMode');
+      if (saved !== null) return JSON.parse(saved);
+    } catch {}
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const [billing, setBilling] = useState<'monthly' | 'yearly'>('monthly');
+
+  const bg = isDarkMode ? 'bg-zinc-950 text-zinc-50' : 'bg-zinc-50 text-zinc-900';
+  const muted = isDarkMode ? 'text-zinc-400' : 'text-zinc-500';
+  const card = isDarkMode ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200';
+
+  return (
+    <div className={`min-h-screen w-full ${bg}`}>
+      <nav className="sticky top-0 z-10 border-b border-zinc-100 dark:border-zinc-900 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-sm px-6 py-4 flex items-center justify-between">
+        <a href="/" className="flex items-center gap-2 hover:opacity-70 transition-opacity">
+          <Clock size={20} />
+          <span className="font-semibold tracking-tight text-sm">Minimal Clock</span>
+        </a>
+        <a href="/" className="text-sm font-medium px-4 py-2 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+          ← Back to app
+        </a>
+      </nav>
+
+      <div className="max-w-2xl mx-auto px-6 pt-16 pb-6 text-center">
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-tight mb-4">Pricing</h1>
+        <p className={`text-lg leading-relaxed ${muted}`}>
+          Minimal Clock is free on every platform. Minimal Clock Pro adds optional
+          personalization on top of the free app.
+        </p>
+      </div>
+
+      <div className="max-w-4xl mx-auto px-6 pb-8 grid sm:grid-cols-2 gap-6">
+        {/* Free plan */}
+        <div className={`border rounded-3xl p-8 flex flex-col ${card}`}>
+          <h2 className="text-xl font-semibold mb-1">Free</h2>
+          <p className={`text-sm mb-6 ${muted}`}>Everything most people need</p>
+          <div className="text-4xl font-bold tracking-tight mb-6">₹0</div>
+          <ul className="space-y-3 mb-8 flex-1">
+            {[
+              'Digital & analog clock, world clocks',
+              'Unlimited timers and a stopwatch',
+              'Unlimited countdowns, synced across devices',
+              'Countdown categories and pinning',
+              'Available on iPhone, Android, Mac, Windows, Linux, and the web',
+            ].map(f => (
+              <li key={f} className="flex items-start gap-2 text-sm">
+                <Check size={16} className="mt-0.5 shrink-0 opacity-60" />
+                <span>{f}</span>
+              </li>
+            ))}
+          </ul>
+          <a
+            href="/download"
+            className="text-center py-3 rounded-xl border-2 border-current/20 font-medium text-sm hover:bg-zinc-500/10 transition-colors"
+          >
+            Download free
+          </a>
+        </div>
+
+        {/* Pro plan */}
+        <div className={`border-2 rounded-3xl p-8 flex flex-col relative ${isDarkMode ? 'bg-zinc-900 border-zinc-50' : 'bg-white border-zinc-900'}`}>
+          <span className="absolute -top-3 left-8 text-xs font-semibold px-3 py-1 rounded-full bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900">
+            PRO
+          </span>
+          <h2 className="text-xl font-semibold mb-1">Pro</h2>
+          <p className={`text-sm mb-6 ${muted}`}>Make it yours</p>
+
+          <div className="flex items-center gap-2 mb-2 bg-zinc-500/10 p-1 rounded-full w-fit">
+            <button
+              onClick={() => setBilling('monthly')}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${billing === 'monthly' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
+            >
+              Monthly
+            </button>
+            <button
+              onClick={() => setBilling('yearly')}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${billing === 'yearly' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
+            >
+              Yearly
+            </button>
+          </div>
+
+          <div className="mb-1">
+            <span className="text-4xl font-bold tracking-tight">
+              {billing === 'monthly' ? '₹499' : '₹3,599'}
+            </span>
+            <span className={`text-sm ${muted}`}> / {billing === 'monthly' ? 'month' : 'year'}</span>
+          </div>
+          {billing === 'yearly' && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-5">
+              Equivalent to ₹300/month — save about 40% vs. monthly
+            </p>
+          )}
+          {billing === 'monthly' && <div className="mb-5" />}
+
+          <p className={`text-xs mb-4 ${muted}`}>Everything in Free, plus:</p>
+          <ul className="space-y-3 mb-8 flex-1">
+            {PRO_FEATURES.map(f => (
+              <li key={f} className="flex items-start gap-2 text-sm">
+                <Check size={16} className="mt-0.5 shrink-0" />
+                <span>{f}</span>
+              </li>
+            ))}
+          </ul>
+
+          <button
+            disabled
+            title="Minimal Clock Pro isn't open for purchase yet"
+            className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm opacity-50 cursor-not-allowed"
+          >
+            Coming soon
+          </button>
+        </div>
+      </div>
+
+      <div className="max-w-2xl mx-auto px-6 pb-10">
+        <div className={`border rounded-2xl p-6 text-sm leading-relaxed ${card} ${muted}`}>
+          <p className="mb-2">
+            <strong className="text-current">Pro is in development.</strong> The features listed
+            above are being built for the app and website; none are available to purchase yet.
+            This page exists so the price and feature list are public ahead of launch. When Pro
+            opens for subscriptions, payments will be processed by{' '}
+            <a href="https://dodopayments.com" target="_blank" rel="noopener noreferrer" className="underline">Dodo Payments</a>.
+          </p>
+          <p>
+            Prices are in Indian Rupees (INR) and may be shown in your local currency with taxes
+            included at checkout, depending on where you're billed from. Subscriptions renew
+            automatically until cancelled — see the{' '}
+            <a href="/terms" className="underline">Terms of Service</a> and{' '}
+            <a href="/refund" className="underline">Refund Policy</a> for details.
+          </p>
+        </div>
+      </div>
+
+      <div className="max-w-2xl mx-auto px-6 pb-16">
+        <div className={`border rounded-2xl p-6 ${card}`}>
+          <h2 className="text-lg font-semibold mb-2">Questions</h2>
+          <p className={`text-sm leading-relaxed ${muted} mb-4`}>
+            Have a question about Pro or pricing? Reach out and we'll get back to you.
+          </p>
+          <a
+            href={`mailto:${SUPPORT_EMAIL}`}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-zinc-900 dark:bg-zinc-50 text-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-80 transition-opacity"
+          >
+            {SUPPORT_EMAIL}
+          </a>
+        </div>
+      </div>
+
+      <p className={`text-xs text-center pb-10 ${muted}`}>
+        Minimal Clock &copy; 2026 Ivaan.CC &mdash; Made by <a href="https://ivaan.cc" target="_blank" rel="noopener noreferrer" className="underline">@ImJustIvaan</a>
+      </p>
+    </div>
+  );
+}

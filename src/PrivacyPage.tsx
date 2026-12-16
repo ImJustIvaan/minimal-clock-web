@@ -110,6 +110,25 @@ export default function PrivacyPage() {
           </section>
 
           <section>
+            <h2 className={`text-lg font-medium mb-2 ${heading}`}>Minimal Clock Pro and payments</h2>
+            <p>
+              Minimal Clock Pro is an optional paid subscription. If you subscribe, payment is
+              handled entirely by{' '}
+              <a href="https://dodopayments.com" target="_blank" rel="noreferrer" className={link}>
+                Dodo Payments
+              </a>
+              , our payment processor and merchant of record. Dodo Payments collects and
+              processes whatever billing information it needs to complete your purchase (such
+              as your card details, billing address, and email) under its own privacy policy.
+              We never see or store your card or payment details ourselves — we only receive
+              confirmation that you have an active subscription, tied to your account, so the
+              app can unlock Pro features for you. See the{' '}
+              <a href="/terms" className={link}>Terms of Service</a> and{' '}
+              <a href="/refund" className={link}>Refund Policy</a> for more on billing.
+            </p>
+          </section>
+
+          <section>
             <h2 className={`text-lg font-medium mb-2 ${heading}`}>Children's privacy</h2>
             <p>
               Minimal Clock isn't directed at children under 13, and we don't knowingly collect
