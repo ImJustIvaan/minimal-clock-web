@@ -1708,14 +1708,25 @@ export default function App() {
       </div>}
 
       {/* Footer Branding */}
-      {!hideUI && <a
-        href="https://ivaan.cc"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="absolute bottom-6 left-6 text-xs opacity-40 hover:opacity-70 font-medium tracking-wide transition-opacity"
-      >
-        Made By @ImJustIvaan (a.k.a Ivaan S) &copy; 2026 Ivaan.CC
-      </a>}
+      {!hideUI && <div className="absolute bottom-6 left-6 flex flex-col items-start gap-1.5 select-none">
+        <a
+          href="https://ivaan.cc"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs opacity-40 hover:opacity-70 font-medium tracking-wide transition-opacity"
+        >
+          Made By @ImJustIvaan (a.k.a Ivaan S) &copy; 2026 Ivaan.CC
+        </a>
+        <div className="flex items-center gap-2.5 text-[11px] opacity-30 hover:opacity-60 transition-opacity">
+          <a href="/pricing" className="hover:underline">Pricing</a>
+          <span>&middot;</span>
+          <a href="/terms" className="hover:underline">Terms</a>
+          <span>&middot;</span>
+          <a href="/refund" className="hover:underline">Refund Policy</a>
+          <span>&middot;</span>
+          <a href="/privacy" className="hover:underline">Privacy</a>
+        </div>
+      </div>}
       
       {/* Timezone Modal */}
       <AnimatePresence>
