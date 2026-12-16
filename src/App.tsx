@@ -4,12 +4,14 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Sun, Moon, Clock, Timer, Play, Pause, RotateCcw, Hourglass, Globe, Search, X, CalendarClock, Share2, Check, User, LogOut, Bell, BellOff, Download, EyeOff, Eye, Type, Smartphone, Pin, Trash2, Plus, Tags } from 'lucide-react';
+import { Sun, Moon, Clock, Timer, Play, Pause, RotateCcw, Hourglass, Globe, Search, X, CalendarClock, Share2, Check, User, LogOut, Bell, BellOff, Download, EyeOff, Eye, Type, Smartphone, Pin, Trash2, Plus, Tags, Palette, Volume2, Crown, Lock, Image as ImageIcon } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { supabase } from './lib/supabaseClient';
 import { useAuth } from './lib/useAuth';
 import AuthModal from './components/AuthModal';
+import { playSound, SOUND_OPTIONS } from './lib/sounds';
+import { CLOCK_THEMES, COUNTDOWN_ANIMATIONS, resizeImageToDataUrl, type ClockThemeId, type CountdownAnimationId } from './lib/proFeatures';
 
 /// Handles ?pair=<code> links from the Apple TV app's QR code. Signing in
 /// here (or confirming if already signed in) writes this browser's Supabase
@@ -274,6 +276,18 @@ export default function App() {
   const [clockFont, setClockFont] = useState(() => localStorage.getItem('clockFont') || 'default');
   const [showFontPicker, setShowFontPicker] = useState(false);
 
+  // Pro features — gated behind a local test flag until Polar billing is
+  // wired up. isProOverride is meant to be replaced by real subscription
+  // status later; everything downstream just reads `isPro`.
+  const [isPro, setIsPro] = useState(() => localStorage.getItem('isProOverride') === 'true');
+  const [clockTheme, setClockTheme] = useState<ClockThemeId>(() => (localStorage.getItem('clockTheme') as ClockThemeId) || 'default');
+  const [showThemePicker, setShowThemePicker] = useState(false);
+  const [hourlyEnabled, setHourlyEnabled] = useState(() => localStorage.getItem('hourlyEnabled') === 'true');
+  const [hourlyMessage, setHourlyMessage] = useState(() => localStorage.getItem('hourlyMessage') || "It's a new hour!");
+  const [hourlySoundId, setHourlySoundId] = useState(() => localStorage.getItem('hourlySoundId') || 'chime');
+  const [showHourlySettings, setShowHourlySettings] = useState(false);
+  const lastHourlyTrigger = useRef<string | null>(null);
+
   // Auth / Account
   const { user } = useAuth();
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -284,7 +298,11 @@ export default function App() {
   const [isSharedCountdown] = useState(() => !!new URLSearchParams(window.location.search).get('c'));
   const [sharedCountdownData, setSharedCountdownData] = useState<{ id: string; title: string; target: string } | null>(null);
 
-  type Countdown = { id: string; title: string; target: string; slug: string; category?: string; synced?: boolean };
+  type Countdown = {
+    id: string; title: string; target: string; slug: string; category?: string; synced?: boolean;
+    // Pro-only, local-only cosmetic fields (not synced to Supabase — see sync effects below)
+    themeColor?: string | null; endSoundId?: string; endAnimationId?: CountdownAnimationId; photoDataUrl?: string | null;
+  };
   const [countdowns, setCountdowns] = useState<Countdown[]>(() => {
     try {
       const saved = localStorage.getItem('countdowns');
@@ -338,6 +356,12 @@ export default function App() {
   const [setupSlug, setSetupSlug] = useState('');
   const [setupSlugTouched, setSetupSlugTouched] = useState(false);
   const [setupCategory, setSetupCategory] = useState('');
+  const [setupThemeColor, setSetupThemeColor] = useState<string | null>(null);
+  const [setupEndSoundId, setSetupEndSoundId] = useState<string>('none');
+  const [setupAnimationId, setSetupAnimationId] = useState<CountdownAnimationId>('confetti');
+  const [setupPhotoDataUrl, setSetupPhotoDataUrl] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [countdownPulse, setCountdownPulse] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -449,6 +473,11 @@ export default function App() {
   useEffect(() => { localStorage.setItem('viewMode', viewMode); }, [viewMode]);
   useEffect(() => { localStorage.setItem('hideUI', String(hideUI)); }, [hideUI]);
   useEffect(() => { localStorage.setItem('clockFont', clockFont); }, [clockFont]);
+  useEffect(() => { localStorage.setItem('isProOverride', String(isPro)); }, [isPro]);
+  useEffect(() => { localStorage.setItem('clockTheme', clockTheme); }, [clockTheme]);
+  useEffect(() => { localStorage.setItem('hourlyEnabled', String(hourlyEnabled)); }, [hourlyEnabled]);
+  useEffect(() => { localStorage.setItem('hourlyMessage', hourlyMessage); }, [hourlyMessage]);
+  useEffect(() => { localStorage.setItem('hourlySoundId', hourlySoundId); }, [hourlySoundId]);
   useEffect(() => { localStorage.setItem('timerDuration', String(timerDuration)); }, [timerDuration]);
   useEffect(() => { localStorage.setItem('timers', JSON.stringify(timers)); }, [timers]);
   useEffect(() => { localStorage.setItem('timerInputMode', timerInputMode); }, [timerInputMode]);
@@ -492,9 +521,16 @@ export default function App() {
       setCountdowns(prev => {
         const remoteIds = new Set(data.map((r: {id: string}) => r.id));
         const localOnly = prev.filter(c => !remoteIds.has(c.id));
-        const remote: Countdown[] = data.map((r: {id: string; title: string; target_date: string; slug: string | null; category?: string | null}) => ({
-          id: r.id, title: r.title, target: r.target_date, slug: r.slug || '', category: r.category || '', synced: true,
-        }));
+        // Pro cosmetic fields are local-only (never sent to Supabase), so
+        // carry over whatever this browser already had for a countdown
+        // rather than letting the remote row wipe them out.
+        const remote: Countdown[] = data.map((r: {id: string; title: string; target_date: string; slug: string | null; category?: string | null}) => {
+          const existing = prev.find(c => c.id === r.id);
+          return {
+            id: r.id, title: r.title, target: r.target_date, slug: r.slug || '', category: r.category || '', synced: true,
+            themeColor: existing?.themeColor, endSoundId: existing?.endSoundId, endAnimationId: existing?.endAnimationId, photoDataUrl: existing?.photoDataUrl,
+          };
+        });
         return [...remote, ...localOnly];
       });
     })();
@@ -564,6 +600,25 @@ export default function App() {
     }, 250);
   };
 
+  // Pro countdown animation: a more colorful, upward-bursting alternative to the default confetti.
+  const triggerFireworks = () => {
+    const duration = 4000;
+    const animationEnd = Date.now() + duration;
+    const colors = ['#f97316', '#ec4899', '#22d3ee', '#a3e635', '#facc15'];
+    const interval: any = setInterval(() => {
+      if (Date.now() > animationEnd) return clearInterval(interval);
+      confetti({
+        particleCount: 60,
+        startVelocity: 45,
+        spread: 100,
+        ticks: 80,
+        zIndex: 100,
+        origin: { x: Math.random(), y: 0.3 },
+        colors,
+      });
+    }, 400);
+  };
+
   useEffect(() => {
     const interval = setInterval(() => {
       const systemNow = new Date();
@@ -596,6 +651,19 @@ export default function App() {
         }
       }
 
+      // Pro hourly notifier — fires once per top-of-hour with a custom
+      // message and sound. Free users have no access to this feature at all.
+      if (isPro && hourlyEnabled && currentM === 0 && currentS === 0) {
+        const hourKey = `${currentMonth}-${currentDate}-${currentH}`;
+        if (lastHourlyTrigger.current !== hourKey) {
+          lastHourlyTrigger.current = hourKey;
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification('⏰ Minimal Clock', { body: hourlyMessage || "It's a new hour!", icon: '/favicon.ico' });
+          }
+          playSound(hourlySoundId);
+        }
+      }
+
       const nowMs = Date.now();
 
       setTimers(prev => {
@@ -621,7 +689,7 @@ export default function App() {
       }
     }, 100);
     return () => clearInterval(interval);
-  }, [selectedTimezone, swRunning, swSegmentStart, swElapsedMs]);
+  }, [selectedTimezone, swRunning, swSegmentStart, swElapsedMs, isPro, hourlyEnabled, hourlyMessage, hourlySoundId]);
 
   // Clock Formatting
   const tz = selectedTimezone === 'Local' ? undefined : selectedTimezone;
@@ -795,7 +863,20 @@ export default function App() {
     if (!countdownValid) return;
     if (countdownDone && !countdownWasDone.current) {
       countdownWasDone.current = true;
-      triggerConfetti();
+      // Pro users can swap the default confetti for another ending animation
+      // (or none); everyone else keeps the original confetti behavior.
+      const animId: CountdownAnimationId = (isPro && activeCountdown?.endAnimationId) || 'confetti';
+      if (animId === 'fireworks') {
+        triggerFireworks();
+      } else if (animId === 'pulse') {
+        setCountdownPulse(true);
+        setTimeout(() => setCountdownPulse(false), 1500);
+      } else if (animId === 'confetti') {
+        triggerConfetti();
+      }
+      if (isPro && activeCountdown?.endSoundId) {
+        playSound(activeCountdown.endSoundId);
+      }
       if (notifyEnabled && Notification.permission === 'granted') {
         new Notification(`⏰ ${countdownTitle || 'Countdown'} is done!`, {
           body: "Time's up!",
@@ -806,7 +887,7 @@ export default function App() {
     if (!countdownDone) {
       countdownWasDone.current = false;
     }
-  }, [countdownDone, countdownValid, notifyEnabled, countdownTitle]);
+  }, [countdownDone, countdownValid, notifyEnabled, countdownTitle, isPro, activeCountdown?.endAnimationId, activeCountdown?.endSoundId]);
 
   const toggleNotify = async () => {
     if (notifyEnabled) {
@@ -819,6 +900,21 @@ export default function App() {
     } else if (Notification.permission !== 'denied') {
       const result = await Notification.requestPermission();
       if (result === 'granted') setNotifyEnabled(true);
+    }
+  };
+
+  const toggleHourlyEnabled = async () => {
+    if (!isPro) return;
+    if (hourlyEnabled) {
+      setHourlyEnabled(false);
+      return;
+    }
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'granted') {
+      setHourlyEnabled(true);
+    } else if (Notification.permission !== 'denied') {
+      const result = await Notification.requestPermission();
+      if (result === 'granted') setHourlyEnabled(true);
     }
   };
 
@@ -870,14 +966,26 @@ export default function App() {
     { id: 'cursive', label: 'Cursive', style: { fontFamily: 'cursive', fontWeight: 400 } },
     { id: 'rounded', label: 'Rounded', style: { fontFamily: '"Comic Sans MS", "Chalkboard SE", cursive', fontWeight: 700 } },
   ];
-  const currentFontStyle = FONTS.find(f => f.id === clockFont)?.style ?? {};
+  // Pro theme color (if any) overrides the digit color on top of the chosen font.
+  const currentThemeColor = isPro ? (CLOCK_THEMES.find(t => t.id === clockTheme)?.color ?? null) : null;
+  const currentFontStyle = { ...(FONTS.find(f => f.id === clockFont)?.style ?? {}), ...(currentThemeColor ? { color: currentThemeColor } : {}) };
 
   if (pairingCode) {
     return <TvPairingPage code={pairingCode} isDarkMode={isDarkMode} />;
   }
 
+  // Pro countdown background photo — only applied while viewing that countdown.
+  const countdownPhotoActive = isPro && viewMode === 'countdown' && !isSharedCountdown && !!activeCountdown?.photoDataUrl;
+
   return (
-    <div className={`min-h-screen w-full transition-colors duration-700 flex flex-col items-center justify-center relative ${isDarkMode ? 'bg-zinc-950 text-zinc-50' : 'bg-zinc-50 text-zinc-900'}`}>
+    <div
+      className={`min-h-screen w-full transition-colors duration-700 flex flex-col items-center justify-center relative ${countdownPhotoActive ? 'text-zinc-50' : (isDarkMode ? 'bg-zinc-950 text-zinc-50' : 'bg-zinc-50 text-zinc-900')}`}
+      style={countdownPhotoActive ? {
+        backgroundImage: `linear-gradient(rgba(0,0,0,0.4), rgba(0,0,0,0.4)), url(${activeCountdown!.photoDataUrl})`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+      } : undefined}
+    >
       <AnimatePresence>
         {showDomainChangeModal && (
           <motion.div
@@ -1013,6 +1121,122 @@ export default function App() {
                     ))}
                   </datalist>
                 </div>
+
+                {/* Pro customization: theme color, ending sound, ending animation, background photo */}
+                <div className={`p-3 rounded-2xl border ${isDarkMode ? 'border-zinc-800' : 'border-zinc-200'}`}>
+                  <div className="flex items-center gap-1.5 mb-3">
+                    <Crown size={14} className="text-amber-500" />
+                    <span className="text-sm font-semibold">Pro customization</span>
+                  </div>
+                  {!isPro ? (
+                    <div className="flex flex-col gap-2">
+                      <p className="opacity-60 text-xs leading-relaxed">
+                        Custom countdown themes, ending sounds, ending animations, and background photos are part of Minimal Clock Pro.
+                      </p>
+                      <a href="/pricing" className="text-xs font-medium underline w-fit flex items-center gap-1">
+                        <Lock size={11} /> See Pricing
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-4">
+                      <div>
+                        <label className="text-xs font-medium opacity-60 mb-1.5 block">Theme Color</label>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSetupThemeColor(null)}
+                            className={`w-7 h-7 rounded-full border-2 flex items-center justify-center cursor-pointer ${setupThemeColor === null ? 'border-zinc-900 dark:border-zinc-100' : 'border-transparent'}`}
+                            style={{ background: isDarkMode ? '#3f3f46' : '#d4d4d8' }}
+                            title="Default"
+                          >
+                            {setupThemeColor === null && <Check size={12} />}
+                          </button>
+                          {CLOCK_THEMES.filter(t => t.color).map(t => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setSetupThemeColor(t.color)}
+                              className={`w-7 h-7 rounded-full border-2 flex items-center justify-center cursor-pointer ${setupThemeColor === t.color ? 'border-zinc-900 dark:border-zinc-100' : 'border-transparent'}`}
+                              style={{ background: t.color! }}
+                              title={t.label}
+                            >
+                              {setupThemeColor === t.color && <Check size={12} className="text-white" />}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium opacity-60 mb-1.5 block">Ending Sound</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SOUND_OPTIONS.map(s => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => { setSetupEndSoundId(s.id); playSound(s.id); }}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${setupEndSoundId === s.id ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'bg-zinc-500/10 hover:bg-zinc-500/20'}`}
+                            >
+                              {s.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium opacity-60 mb-1.5 block">Ending Animation</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {COUNTDOWN_ANIMATIONS.map(a => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              onClick={() => setSetupAnimationId(a.id)}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${setupAnimationId === a.id ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'bg-zinc-500/10 hover:bg-zinc-500/20'}`}
+                            >
+                              {a.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium opacity-60 mb-1.5 block">Background Photo</label>
+                        {setupPhotoDataUrl && (
+                          <div className="relative w-full h-20 rounded-xl overflow-hidden mb-2">
+                            <img src={setupPhotoDataUrl} alt="" className="w-full h-full object-cover" />
+                            <button
+                              type="button"
+                              onClick={() => setSetupPhotoDataUrl(null)}
+                              className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center cursor-pointer"
+                              title="Remove photo"
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        )}
+                        <label className={`flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer border-2 border-dashed transition-colors hover:bg-zinc-500/10 ${isDarkMode ? 'border-zinc-700' : 'border-zinc-300'}`}>
+                          <ImageIcon size={14} />
+                          {photoUploading ? 'Processing…' : setupPhotoDataUrl ? 'Replace Photo' : 'Upload Photo'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              setPhotoUploading(true);
+                              try {
+                                const dataUrl = await resizeImageToDataUrl(file);
+                                setSetupPhotoDataUrl(dataUrl);
+                              } catch {
+                                // ignore unreadable file
+                              } finally {
+                                setPhotoUploading(false);
+                                e.target.value = '';
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
               <button
                 disabled={!setupTitle.trim() || !setupTarget}
@@ -1021,12 +1245,18 @@ export default function App() {
                   const target = new Date(setupTarget).toISOString();
                   const slug = setupSlug.trim();
                   const category = setupCategory.trim();
+                  // Force Pro fields back to defaults if Pro was revoked after they were set,
+                  // so a lapsed subscription can't leave paid customization active.
+                  const themeColor = isPro ? setupThemeColor : null;
+                  const endSoundId = isPro ? setupEndSoundId : 'none';
+                  const endAnimationId = isPro ? setupAnimationId : 'confetti';
+                  const photoDataUrl = isPro ? setupPhotoDataUrl : null;
                   if (editingCountdownId) {
-                    setCountdowns(prev => prev.map(c => c.id === editingCountdownId ? { ...c, title, target, slug, category, synced: false } : c));
+                    setCountdowns(prev => prev.map(c => c.id === editingCountdownId ? { ...c, title, target, slug, category, themeColor, endSoundId, endAnimationId, photoDataUrl, synced: false } : c));
                     setActiveCountdownId(editingCountdownId);
                   } else {
                     const newId = crypto.randomUUID();
-                    setCountdowns(prev => [...prev, { id: newId, title, target, slug, category, synced: false }]);
+                    setCountdowns(prev => [...prev, { id: newId, title, target, slug, category, themeColor, endSoundId, endAnimationId, photoDataUrl, synced: false }]);
                     setActiveCountdownId(newId);
                   }
                   setEditingCountdownId(null);
@@ -1115,7 +1345,7 @@ export default function App() {
                 ))}
               </div>
               <button
-                onClick={() => { setShowCountdownList(false); setEditingCountdownId(null); setSetupTitle(''); setSetupTarget(''); setSetupSlug(''); setSetupSlugTouched(false); setSetupCategory(''); setShowCountdownSetup(true); }}
+                onClick={() => { setShowCountdownList(false); setEditingCountdownId(null); setSetupTitle(''); setSetupTarget(''); setSetupSlug(''); setSetupSlugTouched(false); setSetupCategory(''); setSetupThemeColor(null); setSetupEndSoundId('none'); setSetupAnimationId('confetti'); setSetupPhotoDataUrl(null); setShowCountdownSetup(true); }}
                 className="mt-4 w-full py-3 rounded-xl border-2 border-current/20 font-medium hover:bg-zinc-500/10 transition-colors cursor-pointer text-sm"
               >+ New Countdown</button>
             </motion.div>
@@ -1177,6 +1407,17 @@ export default function App() {
               )}
             </AnimatePresence>
           </div>
+
+          {/* Pro (test) toggle — stands in for real subscription status until Polar billing is wired up */}
+          <button
+            onClick={() => setIsPro(p => !p)}
+            className={`p-1.5 sm:p-3 rounded-full transition-colors flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 text-sm font-medium cursor-pointer min-w-[40px] sm:min-w-0 ${isPro ? 'bg-amber-500 text-white' : 'opacity-50 hover:bg-zinc-500/10'}`}
+            title={isPro ? 'Pro (test) is on — click to turn off. For development only, not a real purchase.' : 'Pro (test) is off — click to turn on. For development only, not a real purchase.'}
+          >
+            <Crown size={16} className="sm:w-[18px] sm:h-[18px]" />
+            <span className="text-[9px] leading-none sm:text-sm sm:leading-normal">{isPro ? 'Pro ✓' : 'Pro (test)'}</span>
+          </button>
+
           <button
             onClick={() => {
               setTimezoneModalMode('main');
@@ -1223,6 +1464,10 @@ export default function App() {
                 setSetupSlug('');
                 setSetupSlugTouched(false);
                 setSetupCategory('');
+                setSetupThemeColor(null);
+                setSetupEndSoundId('none');
+                setSetupAnimationId('confetti');
+                setSetupPhotoDataUrl(null);
                 setShowCountdownSetup(true);
               }
             }}
@@ -1311,6 +1556,112 @@ export default function App() {
                       <span className="text-xs opacity-60 ml-3">{f.label}</span>
                     </button>
                   ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Theme Picker (Pro) */}
+          <div className="relative">
+            <button
+              onClick={() => setShowThemePicker(o => !o)}
+              className="p-1.5 sm:p-3 rounded-full hover:bg-zinc-500/10 transition-colors flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 text-sm font-medium cursor-pointer min-w-[40px] sm:min-w-0"
+              title="Clock Theme (Pro)"
+            >
+              <Palette size={16} className="sm:w-[18px] sm:h-[18px]" />
+              <span className="text-[9px] leading-none sm:text-sm sm:leading-normal">Theme</span>
+            </button>
+            <AnimatePresence>
+              {showThemePicker && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  className={`absolute right-0 mt-1 rounded-2xl shadow-2xl overflow-hidden z-20 p-3 flex flex-col gap-1 min-w-[200px] ${isDarkMode ? 'bg-zinc-900' : 'bg-white'}`}
+                >
+                  {!isPro && (
+                    <div className="px-3 py-2 mb-1 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 text-xs flex items-center gap-1.5">
+                      <Lock size={12} /> <span>Pro feature — <a href="/pricing" className="underline">Upgrade</a></span>
+                    </div>
+                  )}
+                  {CLOCK_THEMES.map(t => (
+                    <button
+                      key={t.id}
+                      disabled={!isPro && t.id !== 'default'}
+                      onClick={() => { setClockTheme(t.id); setShowThemePicker(false); }}
+                      className={`flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors cursor-pointer w-full disabled:opacity-40 disabled:cursor-not-allowed ${clockTheme === t.id ? (isDarkMode ? 'bg-zinc-700' : 'bg-zinc-100') : 'hover:bg-zinc-500/10'}`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="w-3.5 h-3.5 rounded-full border border-current/20" style={{ background: t.color ?? (isDarkMode ? '#fafafa' : '#18181b') }} />
+                        {t.label}
+                      </span>
+                      {!isPro && t.id !== 'default' && <Lock size={12} className="opacity-50" />}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Hourly Notifier Settings (Pro) */}
+          <div className="relative">
+            <button
+              onClick={() => setShowHourlySettings(o => !o)}
+              className="p-1.5 sm:p-3 rounded-full hover:bg-zinc-500/10 transition-colors flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 text-sm font-medium cursor-pointer min-w-[40px] sm:min-w-0"
+              title="Hourly Notifier (Pro)"
+            >
+              <Volume2 size={16} className="sm:w-[18px] sm:h-[18px]" />
+              <span className="text-[9px] leading-none sm:text-sm sm:leading-normal">Hourly</span>
+            </button>
+            <AnimatePresence>
+              {showHourlySettings && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  className={`absolute right-0 mt-1 rounded-2xl shadow-2xl overflow-hidden z-20 p-4 flex flex-col gap-3 min-w-[240px] ${isDarkMode ? 'bg-zinc-900' : 'bg-white'}`}
+                >
+                  {!isPro ? (
+                    <div className="flex flex-col items-start gap-2 text-sm">
+                      <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium"><Lock size={14} /> Pro feature</span>
+                      <p className="opacity-60 text-xs leading-relaxed">A custom hourly chime, with your own message and sound, is part of Minimal Clock Pro.</p>
+                      <a href="/pricing" className="text-xs underline">See Pricing</a>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        onClick={toggleHourlyEnabled}
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium cursor-pointer transition-colors ${hourlyEnabled ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'bg-zinc-500/10 hover:bg-zinc-500/20'}`}
+                      >
+                        Hourly Chime
+                        <span>{hourlyEnabled ? 'On' : 'Off'}</span>
+                      </button>
+                      <div>
+                        <label className="text-xs font-medium opacity-60 mb-1 block">Message</label>
+                        <input
+                          type="text"
+                          value={hourlyMessage}
+                          onChange={(e) => setHourlyMessage(e.target.value)}
+                          placeholder="It's a new hour!"
+                          className={`w-full px-3 py-2 rounded-xl outline-none text-sm font-medium focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 ${isDarkMode ? 'bg-zinc-800' : 'bg-zinc-100'}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium opacity-60 mb-1 block">Sound</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SOUND_OPTIONS.map(s => (
+                            <button
+                              key={s.id}
+                              onClick={() => { setHourlySoundId(s.id); playSound(s.id); }}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${hourlySoundId === s.id ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'bg-zinc-500/10 hover:bg-zinc-500/20'}`}
+                            >
+                              {s.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1555,7 +1906,14 @@ export default function App() {
             <div className="text-lg opacity-50">This countdown couldn't be found. The link may be wrong or it was deleted.</div>
           ) : countdownValid ? (
             countdownDone ? (
-              <div className="text-[8vw] font-bold tracking-tighter leading-none text-red-500 select-none">Time's Up!</div>
+              <motion.div
+                animate={countdownPulse ? { scale: [1, 1.15, 1, 1.1, 1] } : { scale: 1 }}
+                transition={{ duration: 1.2 }}
+                className="text-[8vw] font-bold tracking-tighter leading-none text-red-500 select-none"
+                style={isPro && activeCountdown?.themeColor ? { color: activeCountdown.themeColor } : undefined}
+              >
+                Time's Up!
+              </motion.div>
             ) : (
               <div className="flex items-end justify-center gap-3 sm:gap-6 select-none tabular-nums">
                 {[
@@ -1565,7 +1923,10 @@ export default function App() {
                   { label: 'Sec', value: countdownParts.seconds },
                 ].map(({ label, value }) => (
                   <div key={label} className="flex flex-col items-center">
-                    <span className="text-[10vw] sm:text-[7vw] font-bold tracking-tighter leading-none">
+                    <span
+                      className="text-[10vw] sm:text-[7vw] font-bold tracking-tighter leading-none"
+                      style={isPro && activeCountdown?.themeColor ? { color: activeCountdown.themeColor } : undefined}
+                    >
                       {value.toString().padStart(2, '0')}
                     </span>
                     <span className="text-xs sm:text-sm font-mono uppercase tracking-widest opacity-50 mt-2">{label}</span>
@@ -1607,6 +1968,10 @@ export default function App() {
                   setSetupSlug(countdownSlug);
                   setSetupSlugTouched(true);
                   setSetupCategory(activeCountdown?.category || '');
+                  setSetupThemeColor(activeCountdown?.themeColor || null);
+                  setSetupEndSoundId(activeCountdown?.endSoundId || 'none');
+                  setSetupAnimationId(activeCountdown?.endAnimationId || 'confetti');
+                  setSetupPhotoDataUrl(activeCountdown?.photoDataUrl || null);
                   setShowCountdownSetup(true);
                 }}
                 className="flex items-center gap-2 px-5 py-3 rounded-xl font-medium border-2 border-current/20 hover:bg-zinc-500/10 active:scale-[0.98] transition-transform cursor-pointer text-sm"
@@ -1631,6 +1996,10 @@ export default function App() {
                   setSetupSlug('');
                   setSetupSlugTouched(false);
                   setSetupCategory('');
+                  setSetupThemeColor(null);
+                  setSetupEndSoundId('none');
+                  setSetupAnimationId('confetti');
+                  setSetupPhotoDataUrl(null);
                   setShowCountdownSetup(true);
                 }}
                 className="flex items-center gap-2 px-5 py-3 rounded-xl font-medium border-2 border-current/20 hover:bg-zinc-500/10 active:scale-[0.98] transition-transform cursor-pointer text-sm"
