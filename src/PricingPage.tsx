@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import { Check, Clock } from 'lucide-react';
+import { supabase } from './lib/supabaseClient';
+import { useAuth } from './lib/useAuth';
+import AuthModal from './components/AuthModal';
 
 const SUPPORT_EMAIL = 'minimalclock@ivaan.cc';
 
@@ -20,6 +23,29 @@ export default function PricingPage() {
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
   const [billing, setBilling] = useState<'monthly' | 'yearly'>('monthly');
+  const { user } = useAuth();
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+
+  const startCheckout = async () => {
+    setCheckoutError(null);
+    if (!user) {
+      setShowAuthModal(true);
+      return;
+    }
+    setCheckoutLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('polar-checkout', {
+        body: { plan: billing },
+      });
+      if (error || !data?.url) throw error || new Error('No checkout URL returned');
+      window.location.href = data.url;
+    } catch {
+      setCheckoutError("Couldn't start checkout. Please try again in a moment, or email us.");
+      setCheckoutLoading(false);
+    }
+  };
 
   const bg = isDarkMode ? 'bg-zinc-950 text-zinc-50' : 'bg-zinc-50 text-zinc-900';
   const muted = isDarkMode ? 'text-zinc-400' : 'text-zinc-500';
@@ -120,14 +146,19 @@ export default function PricingPage() {
           </ul>
 
           <button
-            disabled
-            title="Minimal Clock Pro isn't open for purchase yet"
-            className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm opacity-50 cursor-not-allowed"
+            onClick={startCheckout}
+            disabled={checkoutLoading}
+            className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
           >
-            Coming soon
+            {checkoutLoading ? 'Starting checkout…' : user ? 'Subscribe' : 'Sign in to subscribe'}
           </button>
+          {checkoutError && <p className="text-xs text-red-500 mt-2 text-center">{checkoutError}</p>}
         </div>
       </div>
+
+      {showAuthModal && (
+        <AuthModal isDarkMode={isDarkMode} onClose={() => setShowAuthModal(false)} />
+      )}
 
       <div className="max-w-2xl mx-auto px-6 pb-10">
         <div className={`border rounded-2xl p-6 text-sm leading-relaxed ${card} ${muted}`}>

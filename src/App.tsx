@@ -276,10 +276,13 @@ export default function App() {
   const [clockFont, setClockFont] = useState(() => localStorage.getItem('clockFont') || 'default');
   const [showFontPicker, setShowFontPicker] = useState(false);
 
-  // Pro features — gated behind a local test flag until Polar billing is
-  // wired up. isProOverride is meant to be replaced by real subscription
-  // status later; everything downstream just reads `isPro`.
-  const [isPro, setIsPro] = useState(() => localStorage.getItem('isProOverride') === 'true');
+  // Pro features — unlocked either by a real Polar subscription (isProReal,
+  // fetched from the `subscriptions` table once signed in) or by the local
+  // test flag (isProOverride, for development only). Everything downstream
+  // just reads the combined `isPro`.
+  const [isProOverride, setIsProOverride] = useState(() => localStorage.getItem('isProOverride') === 'true');
+  const [isProReal, setIsProReal] = useState(false);
+  const isPro = isProOverride || isProReal;
   const [clockTheme, setClockTheme] = useState<ClockThemeId>(() => (localStorage.getItem('clockTheme') as ClockThemeId) || 'default');
   const [showThemePicker, setShowThemePicker] = useState(false);
   const [hourlyEnabled, setHourlyEnabled] = useState(() => localStorage.getItem('hourlyEnabled') === 'true');
@@ -473,7 +476,27 @@ export default function App() {
   useEffect(() => { localStorage.setItem('viewMode', viewMode); }, [viewMode]);
   useEffect(() => { localStorage.setItem('hideUI', String(hideUI)); }, [hideUI]);
   useEffect(() => { localStorage.setItem('clockFont', clockFont); }, [clockFont]);
-  useEffect(() => { localStorage.setItem('isProOverride', String(isPro)); }, [isPro]);
+  useEffect(() => { localStorage.setItem('isProOverride', String(isProOverride)); }, [isProOverride]);
+
+  // Fetch real Pro status from Supabase once signed in (set by the Polar
+  // webhook Edge Function). Re-checks on sign-in/out; does not poll, so a
+  // change made elsewhere (e.g. right after checkout) needs a refresh/re-sign-in
+  // to show up here until a realtime subscription is added.
+  useEffect(() => {
+    if (!user) { setIsProReal(false); return; }
+    let cancelled = false;
+    supabase
+      .from('subscriptions')
+      .select('is_pro, pro_until')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const active = !!data?.is_pro && (!data.pro_until || new Date(data.pro_until) > new Date());
+        setIsProReal(active);
+      });
+    return () => { cancelled = true; };
+  }, [user]);
   useEffect(() => { localStorage.setItem('clockTheme', clockTheme); }, [clockTheme]);
   useEffect(() => { localStorage.setItem('hourlyEnabled', String(hourlyEnabled)); }, [hourlyEnabled]);
   useEffect(() => { localStorage.setItem('hourlyMessage', hourlyMessage); }, [hourlyMessage]);
@@ -1408,15 +1431,15 @@ export default function App() {
             </AnimatePresence>
           </div>
 
-          {/* Pro (test) toggle — stands in for real subscription status until Polar billing is wired up */}
-          <button
-            onClick={() => setIsPro(p => !p)}
-            className={`p-1.5 sm:p-3 rounded-full transition-colors flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 text-sm font-medium cursor-pointer min-w-[40px] sm:min-w-0 ${isPro ? 'bg-amber-500 text-white' : 'opacity-50 hover:bg-zinc-500/10'}`}
-            title={isPro ? 'Pro (test) is on — click to turn off. For development only, not a real purchase.' : 'Pro (test) is off — click to turn on. For development only, not a real purchase.'}
+          {/* Pro (test) toggle — a dev-only override, separate from real Polar subscription status (isProReal) */}
+          {!isProReal && <button
+            onClick={() => setIsProOverride(p => !p)}
+            className={`p-1.5 sm:p-3 rounded-full transition-colors flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 text-sm font-medium cursor-pointer min-w-[40px] sm:min-w-0 ${isProOverride ? 'bg-amber-500 text-white' : 'opacity-50 hover:bg-zinc-500/10'}`}
+            title={isProOverride ? 'Pro (test) is on — click to turn off. For development only, not a real purchase.' : 'Pro (test) is off — click to turn on. For development only, not a real purchase.'}
           >
             <Crown size={16} className="sm:w-[18px] sm:h-[18px]" />
-            <span className="text-[9px] leading-none sm:text-sm sm:leading-normal">{isPro ? 'Pro ✓' : 'Pro (test)'}</span>
-          </button>
+            <span className="text-[9px] leading-none sm:text-sm sm:leading-normal">{isProOverride ? 'Pro ✓' : 'Pro (test)'}</span>
+          </button>}
 
           <button
             onClick={() => {
