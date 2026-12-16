@@ -136,7 +136,7 @@ export default function PricingPage() {
             above are being built for the app and website; none are available to purchase yet.
             This page exists so the price and feature list are public ahead of launch. When Pro
             opens for subscriptions, payments will be processed by{' '}
-            <a href="https://dodopayments.com" target="_blank" rel="noopener noreferrer" className="underline">Dodo Payments</a>.
+            <a href="https://polar.sh" target="_blank" rel="noopener noreferrer" className="underline">Polar</a>.
           </p>
           <p>
             Prices are in Indian Rupees (INR) and may be shown in your local currency with taxes

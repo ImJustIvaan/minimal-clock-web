@@ -65,8 +65,8 @@ export default function TermsPage() {
             <h2 className={`text-lg font-medium mb-2 ${heading}`}>Payment processing</h2>
             <p>
               Payments for Minimal Clock Pro are processed by{' '}
-              <a href="https://dodopayments.com" target="_blank" rel="noreferrer" className={link}>Dodo Payments</a>,
-              acting as our merchant of record. Dodo Payments handles your payment details and
+              <a href="https://polar.sh" target="_blank" rel="noreferrer" className={link}>Polar</a>,
+              acting as our merchant of record. Polar handles your payment details and
               the checkout process; we do not store your card or payment information ourselves.
               Refunds are handled under our{' '}
               <a href="/refund" className={link}>Refund Policy</a>.

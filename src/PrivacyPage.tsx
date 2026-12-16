@@ -114,10 +114,10 @@ export default function PrivacyPage() {
             <p>
               Minimal Clock Pro is an optional paid subscription. If you subscribe, payment is
               handled entirely by{' '}
-              <a href="https://dodopayments.com" target="_blank" rel="noreferrer" className={link}>
-                Dodo Payments
+              <a href="https://polar.sh" target="_blank" rel="noreferrer" className={link}>
+                Polar
               </a>
-              , our payment processor and merchant of record. Dodo Payments collects and
+              , our payment processor and merchant of record. Polar collects and
               processes whatever billing information it needs to complete your purchase (such
               as your card details, billing address, and email) under its own privacy policy.
               We never see or store your card or payment details ourselves — we only receive
