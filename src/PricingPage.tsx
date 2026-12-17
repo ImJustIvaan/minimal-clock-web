@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Check, Clock } from 'lucide-react';
 import { supabase } from './lib/supabaseClient';
 import { useAuth } from './lib/useAuth';
@@ -21,6 +21,17 @@ const PRO_FEATURES = [
   'Custom countdown photos/backgrounds',
 ];
 
+// Displayed price only — the actual charge is resolved by Kelviq itself from
+// the customer's IP (passed through by the kelviq-checkout function) against
+// the localized USD price configured on the plan in the Kelviq dashboard.
+// This client-side region guess just picks which of these two to *show*;
+// if it ever disagrees with Kelviq's own resolution (e.g. a VPN), the
+// checkout page itself is still the source of truth for what's charged.
+const PRICING = {
+  IN: { currency: '₹', monthly: 99, yearly: 999 },
+  US: { currency: '$', monthly: 2.99, yearly: 12.99 },
+} as const;
+
 export default function PricingPage() {
   const [isDarkMode] = useState(() => {
     try {
@@ -34,6 +45,24 @@ export default function PricingPage() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [region, setRegion] = useState<'IN' | 'US'>('IN');
+
+  // Best-effort client-side region guess, just for which price to display.
+  // Falls back to the India price silently on any failure/timeout.
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    fetch('https://ipapi.co/json/', { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => { if (data?.country_code === 'US') setRegion('US'); })
+      .catch(() => {})
+      .finally(() => clearTimeout(timeout));
+    return () => { controller.abort(); clearTimeout(timeout); };
+  }, []);
+
+  const prices = PRICING[region];
+  const monthlyEquivalent = prices.yearly / 12;
+  const savingsPct = Math.round((1 - monthlyEquivalent / prices.monthly) * 100);
 
   const startCheckout = async () => {
     setCheckoutError(null);
@@ -131,13 +160,13 @@ export default function PricingPage() {
 
           <div className="mb-1">
             <span className="text-4xl font-bold tracking-tight">
-              {billing === 'monthly' ? '₹499' : '₹3,599'}
+              {prices.currency}{billing === 'monthly' ? prices.monthly : prices.yearly}
             </span>
             <span className={`text-sm ${muted}`}> / {billing === 'monthly' ? 'month' : 'year'}</span>
           </div>
           {billing === 'yearly' && (
             <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-5">
-              Equivalent to ₹300/month — save about 40% vs. monthly
+              Equivalent to {prices.currency}{monthlyEquivalent.toFixed(2)}/month — save about {savingsPct}% vs. monthly
             </p>
           )}
           {billing === 'monthly' && <div className="mb-5" />}
@@ -177,8 +206,9 @@ export default function PricingPage() {
             <a href="https://kelviq.com" target="_blank" rel="noopener noreferrer" className="underline">Kelviq</a>.
           </p>
           <p>
-            Prices are in Indian Rupees (INR) and may be shown in your local currency with taxes
-            included at checkout, depending on where you're billed from. Subscriptions renew
+            Prices are shown in Indian Rupees (INR) or US Dollars (USD) based on your location,
+            and may differ slightly from what's shown here with taxes included at checkout.
+            Subscriptions renew
             automatically until cancelled — see the{' '}
             <a href="/terms" className="underline">Terms of Service</a> and{' '}
             <a href="/refund" className="underline">Refund Policy</a> for details.
