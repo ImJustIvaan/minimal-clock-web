@@ -6,6 +6,13 @@ import AuthModal from './components/AuthModal';
 
 const SUPPORT_EMAIL = 'minimalclock@ivaan.cc';
 
+// Payment gateway in use for checkout right now. Polar's integration
+// (polar-checkout Edge Function) stays deployed and working — it's just
+// not the one offered to the public at the moment. Switch this back to
+// 'polar' to re-enable it without touching anything else.
+const ACTIVE_GATEWAY: 'polar' | 'kelviq' = 'kelviq';
+const CHECKOUT_FUNCTION = ACTIVE_GATEWAY === 'kelviq' ? 'kelviq-checkout' : 'polar-checkout';
+
 const PRO_FEATURES = [
   'Custom themes for the clock, timer, and stopwatch',
   'Custom message and sound for the hourly notifier',
@@ -36,7 +43,7 @@ export default function PricingPage() {
     }
     setCheckoutLoading(true);
     try {
-      const { data, error } = await supabase.functions.invoke('polar-checkout', {
+      const { data, error } = await supabase.functions.invoke(CHECKOUT_FUNCTION, {
         body: { plan: billing },
       });
       if (error || !data?.url) throw error || new Error('No checkout URL returned');
@@ -165,9 +172,9 @@ export default function PricingPage() {
           <p className="mb-2">
             <strong className="text-current">Pro is in development.</strong> The features listed
             above are being built for the app and website; none are available to purchase yet.
-            This page exists so the price and feature list are public ahead of launch. When Pro
-            opens for subscriptions, payments will be processed by{' '}
-            <a href="https://polar.sh" target="_blank" rel="noopener noreferrer" className="underline">Polar</a>.
+            This page exists so the price and feature list are public ahead of launch. Payments
+            are processed by{' '}
+            <a href="https://kelviq.com" target="_blank" rel="noopener noreferrer" className="underline">Kelviq</a>.
           </p>
           <p>
             Prices are in Indian Rupees (INR) and may be shown in your local currency with taxes

@@ -114,10 +114,10 @@ export default function PrivacyPage() {
             <p>
               Minimal Clock Pro is an optional paid subscription. If you subscribe, payment is
               handled entirely by{' '}
-              <a href="https://polar.sh" target="_blank" rel="noreferrer" className={link}>
-                Polar
+              <a href="https://kelviq.com" target="_blank" rel="noreferrer" className={link}>
+                Kelviq
               </a>
-              , our payment processor and merchant of record. Polar collects and
+              , our payment processor and merchant of record. Kelviq collects and
               processes whatever billing information it needs to complete your purchase (such
               as your card details, billing address, and email) under its own privacy policy.
               We never see or store your card or payment details ourselves — we only receive

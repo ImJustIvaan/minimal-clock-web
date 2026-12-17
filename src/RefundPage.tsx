@@ -40,7 +40,7 @@ export default function RefundPage() {
               within 14 days of your purchase or renewal charge, and you'll get a full refund —
               no questions asked. Refunds are issued to the original payment method and are
               typically processed within a few business days by our payment processor,{' '}
-              <a href="https://polar.sh" target="_blank" rel="noreferrer" className={link}>Polar</a>.
+              <a href="https://kelviq.com" target="_blank" rel="noreferrer" className={link}>Kelviq</a>.
             </p>
           </section>
 
@@ -67,7 +67,7 @@ export default function RefundPage() {
           <section>
             <h2 className={`text-lg font-medium mb-2 ${heading}`}>How refunds are issued</h2>
             <p>
-              All payments for Minimal Clock Pro are processed by Polar, our merchant of
+              All payments for Minimal Clock Pro are processed by Kelviq, our merchant of
               record. Approved refunds are returned to the card or payment method you used to
               pay, and may take a few additional business days to appear depending on your bank
               or card issuer.
