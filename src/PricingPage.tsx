@@ -40,13 +40,17 @@ export default function PricingPage() {
     } catch {}
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
-  const [billing, setBilling] = useState<'monthly' | 'yearly'>('monthly');
+  const [billing, setBilling] = useState<'monthly' | 'yearly'>(() => {
+    const param = new URLSearchParams(window.location.search).get('billing');
+    return param === 'yearly' ? 'yearly' : 'monthly';
+  });
+  const [method, setMethod] = useState<'card' | 'upi'>('card');
   const { user } = useAuth();
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutLoading, setCheckoutLoading] = useState<'monthly' | 'yearly' | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [region, setRegion] = useState<'IN' | 'US'>('IN');
-  const [subscription, setSubscription] = useState<{ is_pro: boolean; plan: string | null; pro_until: string | null; gateway: string | null } | null>(null);
+  const [subscription, setSubscription] = useState<{ is_pro: boolean; plan: string | null; pro_until: string | null; gateway: string | null; billing_mode: string | null } | null>(null);
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
@@ -57,7 +61,7 @@ export default function PricingPage() {
     setSubscriptionLoaded(false);
     supabase
       .from('subscriptions')
-      .select('is_pro, plan, pro_until, gateway')
+      .select('is_pro, plan, pro_until, gateway, billing_mode')
       .eq('user_id', user.id)
       .maybeSingle()
       .then(({ data }) => {
@@ -68,9 +72,9 @@ export default function PricingPage() {
     return () => { cancelled = true; };
   }, [user]);
 
-  const isActiveSubscriber =
-    !!subscription?.is_pro &&
-    (!subscription.pro_until || new Date(subscription.pro_until) > new Date());
+  const isManualBilling = subscription?.billing_mode === 'manual';
+  const isExpired = !!subscription?.pro_until && new Date(subscription.pro_until) <= new Date();
+  const isActiveSubscriber = !!subscription?.is_pro && !isExpired;
 
   const openBillingPortal = async () => {
     setPortalError(null);
@@ -102,23 +106,28 @@ export default function PricingPage() {
   const monthlyEquivalent = prices.yearly / 12;
   const savingsPct = Math.round((1 - monthlyEquivalent / prices.monthly) * 100);
 
-  const startCheckout = async () => {
+  // `planOverride`/`methodOverride` let the manual-billing renew buttons
+  // start a specific plan's checkout directly, regardless of the toggles
+  // above (those only drive the main signup card).
+  const startCheckout = async (planOverride?: 'monthly' | 'yearly', methodOverride?: 'card' | 'upi') => {
     setCheckoutError(null);
     if (!user) {
       setShowAuthModal(true);
       return;
     }
-    if (isActiveSubscriber) return; // already subscribed — use the billing portal instead
-    setCheckoutLoading(true);
+    const plan = planOverride ?? billing;
+    const checkoutMethod = methodOverride ?? method;
+    if (isActiveSubscriber && !isManualBilling && !planOverride) return; // use the billing portal instead
+    setCheckoutLoading(plan);
     try {
       const { data, error } = await supabase.functions.invoke(CHECKOUT_FUNCTION, {
-        body: { plan: billing },
+        body: { plan, method: checkoutMethod },
       });
       if (error || !data?.url) throw error || new Error('No checkout URL returned');
       window.location.href = data.url;
     } catch {
       setCheckoutError("Couldn't start checkout. Please try again in a moment, or email us.");
-      setCheckoutLoading(false);
+      setCheckoutLoading(null);
     }
   };
 
@@ -181,17 +190,27 @@ export default function PricingPage() {
           </span>
           <h2 className="text-xl font-semibold mb-1">Pro</h2>
 
-          {isActiveSubscriber ? (
+          {isActiveSubscriber || (isManualBilling && subscription) ? (
             <>
-              <p className={`text-sm mb-6 ${muted}`}>You're already on Pro</p>
+              <p className={`text-sm mb-6 ${muted}`}>
+                {isActiveSubscriber ? "You're already on Pro" : 'Your Pro plan has ended'}
+              </p>
 
-              <div className="flex items-center gap-2 mb-5 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-sm font-medium w-fit">
+              <div className={`flex items-center gap-2 mb-5 px-3 py-2 rounded-xl text-sm font-medium w-fit ${isActiveSubscriber ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'}`}>
                 <Check size={16} />
-                Active{subscription?.plan ? ` — billed ${subscription.plan}` : ''}
-                {subscription?.pro_until ? ` · ends ${new Date(subscription.pro_until).toLocaleDateString()}` : ''}
+                {isActiveSubscriber ? 'Active' : 'Expired'}
+                {subscription?.plan ? ` — billed ${subscription.plan}` : ''}
+                {subscription?.pro_until ? ` · ${isActiveSubscriber ? 'ends' : 'ended'} ${new Date(subscription.pro_until).toLocaleDateString()}` : ''}
               </div>
 
-              <p className={`text-xs mb-4 ${muted}`}>Included with your subscription:</p>
+              {isManualBilling && (
+                <p className={`text-xs mb-5 ${muted}`}>
+                  Paid via UPI (one-time) — this plan doesn't auto-renew. Renew below before or
+                  after it {isActiveSubscriber ? 'ends' : 'ended'} to keep Pro.
+                </p>
+              )}
+
+              <p className={`text-xs mb-4 ${muted}`}>Included with Pro:</p>
               <ul className="space-y-3 mb-8 flex-1">
                 {PRO_FEATURES.map(f => (
                   <li key={f} className="flex items-start gap-2 text-sm">
@@ -201,14 +220,34 @@ export default function PricingPage() {
                 ))}
               </ul>
 
-              <button
-                onClick={openBillingPortal}
-                disabled={portalLoading}
-                className="text-center py-3 rounded-xl border-2 border-current/20 font-medium text-sm hover:bg-zinc-500/10 transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {portalLoading ? 'Opening…' : 'Manage subscription'}
-              </button>
+              {isManualBilling ? (
+                <div className="flex flex-col gap-2">
+                  <button
+                    onClick={() => startCheckout('monthly', 'upi')}
+                    disabled={checkoutLoading !== null}
+                    className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
+                  >
+                    {checkoutLoading === 'monthly' ? 'Starting…' : `Renew monthly — ${prices.currency}${prices.monthly}`}
+                  </button>
+                  <button
+                    onClick={() => startCheckout('yearly', 'upi')}
+                    disabled={checkoutLoading !== null}
+                    className="text-center py-3 rounded-xl border-2 border-current/20 font-medium text-sm hover:bg-zinc-500/10 transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {checkoutLoading === 'yearly' ? 'Starting…' : `Renew yearly — ${prices.currency}${prices.yearly}`}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={openBillingPortal}
+                  disabled={portalLoading}
+                  className="text-center py-3 rounded-xl border-2 border-current/20 font-medium text-sm hover:bg-zinc-500/10 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {portalLoading ? 'Opening…' : 'Manage subscription'}
+                </button>
+              )}
               {portalError && <p className="text-xs text-red-500 mt-2 text-center">{portalError}</p>}
+              {checkoutError && <p className="text-xs text-red-500 mt-2 text-center">{checkoutError}</p>}
             </>
           ) : (
             <>
@@ -242,6 +281,32 @@ export default function PricingPage() {
               )}
               {billing === 'monthly' && <div className="mb-5" />}
 
+              <div className="mb-5">
+                <label className={`text-xs font-medium mb-1.5 block ${muted}`}>Pay with</label>
+                <div className="flex items-center gap-2 bg-zinc-500/10 p-1 rounded-full w-fit">
+                  <button
+                    onClick={() => setMethod('card')}
+                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${method === 'card' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
+                  >
+                    Card
+                  </button>
+                  <button
+                    onClick={() => setMethod('upi')}
+                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${method === 'upi' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
+                  >
+                    UPI
+                  </button>
+                </div>
+                {method === 'card' ? (
+                  <p className={`text-xs mt-1.5 ${muted}`}>Auto-renews every {billing === 'monthly' ? 'month' : 'year'} until cancelled.</p>
+                ) : (
+                  <p className={`text-xs mt-1.5 ${muted}`}>
+                    One-time payment — no UPI AutoPay mandate. Doesn't auto-renew; renew
+                    manually from this page before or after it ends.
+                  </p>
+                )}
+              </div>
+
               <p className={`text-xs mb-4 ${muted}`}>Everything in Free, plus:</p>
               <ul className="space-y-3 mb-8 flex-1">
                 {PRO_FEATURES.map(f => (
@@ -253,11 +318,11 @@ export default function PricingPage() {
               </ul>
 
               <button
-                onClick={startCheckout}
-                disabled={checkoutLoading || !subscriptionLoaded}
+                onClick={() => startCheckout()}
+                disabled={checkoutLoading !== null || !subscriptionLoaded}
                 className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
               >
-                {checkoutLoading ? 'Starting checkout…' : user ? 'Subscribe' : 'Sign in to subscribe'}
+                {checkoutLoading !== null ? 'Starting checkout…' : user ? 'Subscribe' : 'Sign in to subscribe'}
               </button>
               {checkoutError && <p className="text-xs text-red-500 mt-2 text-center">{checkoutError}</p>}
             </>
@@ -281,8 +346,8 @@ export default function PricingPage() {
           <p>
             Prices are shown in Indian Rupees (INR) or US Dollars (USD) based on your location,
             and may differ slightly from what's shown here with taxes included at checkout.
-            Subscriptions renew
-            automatically until cancelled — see the{' '}
+            Card payments renew automatically until cancelled; UPI payments are one-time and
+            renew manually — see the{' '}
             <a href="/terms" className="underline">Terms of Service</a> and{' '}
             <a href="/refund" className="underline">Refund Policy</a> for details.
           </p>

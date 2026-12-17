@@ -283,6 +283,10 @@ export default function App() {
   const [isProOverride, setIsProOverride] = useState(() => localStorage.getItem('isProOverride') === 'true');
   const [isProReal, setIsProReal] = useState(false);
   const isPro = isProOverride || isProReal;
+  // Shown once a signed-in user's manually-renewed (UPI, one-time) plan has
+  // lapsed — card subscriptions auto-renew and never hit this.
+  const [expiredManualPlan, setExpiredManualPlan] = useState<'monthly' | 'yearly' | null>(null);
+  const [dismissedExpiryNotice, setDismissedExpiryNotice] = useState(false);
   const [clockTheme, setClockTheme] = useState<ClockThemeId>(() => (localStorage.getItem('clockTheme') as ClockThemeId) || 'default');
   const [showThemePicker, setShowThemePicker] = useState(false);
 
@@ -478,17 +482,21 @@ export default function App() {
   // change made elsewhere (e.g. right after checkout) needs a refresh/re-sign-in
   // to show up here until a realtime subscription is added.
   useEffect(() => {
-    if (!user) { setIsProReal(false); return; }
+    if (!user) { setIsProReal(false); setExpiredManualPlan(null); return; }
     let cancelled = false;
     supabase
       .from('subscriptions')
-      .select('is_pro, pro_until')
+      .select('is_pro, pro_until, billing_mode, plan')
       .eq('user_id', user.id)
       .maybeSingle()
       .then(({ data }) => {
         if (cancelled) return;
-        const active = !!data?.is_pro && (!data.pro_until || new Date(data.pro_until) > new Date());
+        const expired = !!data?.pro_until && new Date(data.pro_until) <= new Date();
+        const active = !!data?.is_pro && !expired;
         setIsProReal(active);
+        setExpiredManualPlan(
+          data?.billing_mode === 'manual' && expired ? (data.plan === 'yearly' ? 'yearly' : 'monthly') : null
+        );
       });
     return () => { cancelled = true; };
   }, [user]);
@@ -1032,6 +1040,49 @@ export default function App() {
                 className="mt-3 w-full py-3 rounded-xl font-medium hover:opacity-60 transition-opacity cursor-pointer text-sm opacity-50"
               >
                 Close
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Expired manual (UPI) subscription notice */}
+      <AnimatePresence>
+        {expiredManualPlan && !dismissedExpiryNotice && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setDismissedExpiryNotice(true)}
+          >
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className={`max-w-sm w-full p-8 rounded-3xl shadow-2xl text-center ${isDarkMode ? 'bg-zinc-900 text-zinc-50' : 'bg-white text-zinc-900'}`}
+            >
+              <h2 className="text-xl font-bold mb-2 tracking-tight">Your subscription has expired</h2>
+              <p className="opacity-60 text-sm leading-relaxed mb-6">
+                Your Pro plan was paid via UPI and doesn't auto-renew. Renew it to keep your
+                custom themes, countdown photos, and other Pro features.
+              </p>
+              <div className="flex flex-col gap-2">
+                <a
+                  href="/pricing?billing=monthly"
+                  className="py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  Renew monthly
+                </a>
+                <a
+                  href="/pricing?billing=yearly"
+                  className="py-3 rounded-xl border-2 border-current/20 font-medium text-sm hover:bg-zinc-500/10 transition-colors cursor-pointer"
+                >
+                  Renew yearly
+                </a>
+              </div>
+              <button
+                onClick={() => setDismissedExpiryNotice(true)}
+                className="mt-3 w-full py-2 font-medium hover:opacity-60 transition-opacity cursor-pointer text-sm opacity-50"
+              >
+                Remind me later
               </button>
             </motion.div>
           </motion.div>
