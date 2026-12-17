@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Sun, Moon, Clock, Timer, Play, Pause, RotateCcw, Hourglass, Globe, Search, X, CalendarClock, Share2, Check, User, LogOut, Bell, BellOff, Download, EyeOff, Eye, Type, Smartphone, Pin, Trash2, Plus, Tags, Palette, Volume2, Crown, Lock, Image as ImageIcon } from 'lucide-react';
+import { Sun, Moon, Clock, Timer, Play, Pause, RotateCcw, Hourglass, Globe, Search, X, CalendarClock, Share2, Check, User, LogOut, Bell, BellOff, Download, EyeOff, Eye, Type, Smartphone, Pin, Trash2, Plus, Tags, Palette, Crown, Lock, Image as ImageIcon } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { supabase } from './lib/supabaseClient';
@@ -285,11 +285,6 @@ export default function App() {
   const isPro = isProOverride || isProReal;
   const [clockTheme, setClockTheme] = useState<ClockThemeId>(() => (localStorage.getItem('clockTheme') as ClockThemeId) || 'default');
   const [showThemePicker, setShowThemePicker] = useState(false);
-  const [hourlyEnabled, setHourlyEnabled] = useState(() => localStorage.getItem('hourlyEnabled') === 'true');
-  const [hourlyMessage, setHourlyMessage] = useState(() => localStorage.getItem('hourlyMessage') || "It's a new hour!");
-  const [hourlySoundId, setHourlySoundId] = useState(() => localStorage.getItem('hourlySoundId') || 'chime');
-  const [showHourlySettings, setShowHourlySettings] = useState(false);
-  const lastHourlyTrigger = useRef<string | null>(null);
 
   // Auth / Account
   const { user } = useAuth();
@@ -498,9 +493,6 @@ export default function App() {
     return () => { cancelled = true; };
   }, [user]);
   useEffect(() => { localStorage.setItem('clockTheme', clockTheme); }, [clockTheme]);
-  useEffect(() => { localStorage.setItem('hourlyEnabled', String(hourlyEnabled)); }, [hourlyEnabled]);
-  useEffect(() => { localStorage.setItem('hourlyMessage', hourlyMessage); }, [hourlyMessage]);
-  useEffect(() => { localStorage.setItem('hourlySoundId', hourlySoundId); }, [hourlySoundId]);
   useEffect(() => { localStorage.setItem('timerDuration', String(timerDuration)); }, [timerDuration]);
   useEffect(() => { localStorage.setItem('timers', JSON.stringify(timers)); }, [timers]);
   useEffect(() => { localStorage.setItem('timerInputMode', timerInputMode); }, [timerInputMode]);
@@ -674,19 +666,6 @@ export default function App() {
         }
       }
 
-      // Pro hourly notifier — fires once per top-of-hour with a custom
-      // message and sound. Free users have no access to this feature at all.
-      if (isPro && hourlyEnabled && currentM === 0 && currentS === 0) {
-        const hourKey = `${currentMonth}-${currentDate}-${currentH}`;
-        if (lastHourlyTrigger.current !== hourKey) {
-          lastHourlyTrigger.current = hourKey;
-          if ('Notification' in window && Notification.permission === 'granted') {
-            new Notification('⏰ Minimal Clock', { body: hourlyMessage || "It's a new hour!", icon: '/favicon.ico' });
-          }
-          playSound(hourlySoundId);
-        }
-      }
-
       const nowMs = Date.now();
 
       setTimers(prev => {
@@ -712,7 +691,7 @@ export default function App() {
       }
     }, 100);
     return () => clearInterval(interval);
-  }, [selectedTimezone, swRunning, swSegmentStart, swElapsedMs, isPro, hourlyEnabled, hourlyMessage, hourlySoundId]);
+  }, [selectedTimezone, swRunning, swSegmentStart, swElapsedMs]);
 
   // Clock Formatting
   const tz = selectedTimezone === 'Local' ? undefined : selectedTimezone;
@@ -926,21 +905,6 @@ export default function App() {
     }
   };
 
-  const toggleHourlyEnabled = async () => {
-    if (!isPro) return;
-    if (hourlyEnabled) {
-      setHourlyEnabled(false);
-      return;
-    }
-    if (!('Notification' in window)) return;
-    if (Notification.permission === 'granted') {
-      setHourlyEnabled(true);
-    } else if (Notification.permission !== 'denied') {
-      const result = await Notification.requestPermission();
-      if (result === 'granted') setHourlyEnabled(true);
-    }
-  };
-
   // Saves the countdown to Supabase (same table the mobile app reads/writes)
   // and shares a link keyed by its row id, so it's the same countdown
   // everywhere rather than one baked into the URL.
@@ -1079,13 +1043,13 @@ export default function App() {
         {showCountdownSetup && (
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
             onClick={() => setShowCountdownSetup(false)}
           >
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className={`max-w-sm w-full p-8 rounded-3xl shadow-2xl ${isDarkMode ? 'bg-zinc-900 text-zinc-50' : 'bg-white text-zinc-900'}`}
+              className={`max-w-sm w-full max-h-[85vh] overflow-y-auto p-8 rounded-3xl shadow-2xl my-auto ${isDarkMode ? 'bg-zinc-900 text-zinc-50' : 'bg-white text-zinc-900'}`}
             >
               <h2 className="text-2xl font-bold mb-6 tracking-tight">New Countdown</h2>
               <div className="flex flex-col gap-4">
@@ -1621,70 +1585,6 @@ export default function App() {
                       {!isPro && t.id !== 'default' && <Lock size={12} className="opacity-50" />}
                     </button>
                   ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {/* Hourly Notifier Settings (Pro) */}
-          <div className="relative">
-            <button
-              onClick={() => setShowHourlySettings(o => !o)}
-              className="p-1.5 sm:p-3 rounded-full hover:bg-zinc-500/10 transition-colors flex flex-col sm:flex-row items-center gap-0.5 sm:gap-2 text-sm font-medium cursor-pointer min-w-[40px] sm:min-w-0"
-              title="Hourly Notifier (Pro)"
-            >
-              <Volume2 size={16} className="sm:w-[18px] sm:h-[18px]" />
-              <span className="text-[9px] leading-none sm:text-sm sm:leading-normal">Hourly</span>
-            </button>
-            <AnimatePresence>
-              {showHourlySettings && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                  className={`absolute right-0 mt-1 rounded-2xl shadow-2xl overflow-hidden z-20 p-4 flex flex-col gap-3 min-w-[240px] ${isDarkMode ? 'bg-zinc-900' : 'bg-white'}`}
-                >
-                  {!isPro ? (
-                    <div className="flex flex-col items-start gap-2 text-sm">
-                      <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium"><Lock size={14} /> Pro feature</span>
-                      <p className="opacity-60 text-xs leading-relaxed">A custom hourly chime, with your own message and sound, is part of Minimal Clock Pro.</p>
-                      <a href="/pricing" className="text-xs underline">See Pricing</a>
-                    </div>
-                  ) : (
-                    <>
-                      <button
-                        onClick={toggleHourlyEnabled}
-                        className={`flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium cursor-pointer transition-colors ${hourlyEnabled ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'bg-zinc-500/10 hover:bg-zinc-500/20'}`}
-                      >
-                        Hourly Chime
-                        <span>{hourlyEnabled ? 'On' : 'Off'}</span>
-                      </button>
-                      <div>
-                        <label className="text-xs font-medium opacity-60 mb-1 block">Message</label>
-                        <input
-                          type="text"
-                          value={hourlyMessage}
-                          onChange={(e) => setHourlyMessage(e.target.value)}
-                          placeholder="It's a new hour!"
-                          className={`w-full px-3 py-2 rounded-xl outline-none text-sm font-medium focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 ${isDarkMode ? 'bg-zinc-800' : 'bg-zinc-100'}`}
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-medium opacity-60 mb-1 block">Sound</label>
-                        <div className="flex flex-wrap gap-1.5">
-                          {SOUND_OPTIONS.map(s => (
-                            <button
-                              key={s.id}
-                              onClick={() => { setHourlySoundId(s.id); playSound(s.id); }}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${hourlySoundId === s.id ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'bg-zinc-500/10 hover:bg-zinc-500/20'}`}
-                            >
-                              {s.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </>
-                  )}
                 </motion.div>
               )}
             </AnimatePresence>
