@@ -46,6 +46,44 @@ export default function PricingPage() {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [region, setRegion] = useState<'IN' | 'US'>('IN');
+  const [subscription, setSubscription] = useState<{ is_pro: boolean; plan: string | null; pro_until: string | null; gateway: string | null } | null>(null);
+  const [subscriptionLoaded, setSubscriptionLoaded] = useState(false);
+  const [portalLoading, setPortalLoading] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) { setSubscription(null); setSubscriptionLoaded(true); return; }
+    let cancelled = false;
+    setSubscriptionLoaded(false);
+    supabase
+      .from('subscriptions')
+      .select('is_pro, plan, pro_until, gateway')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled) return;
+        setSubscription(data ?? null);
+        setSubscriptionLoaded(true);
+      });
+    return () => { cancelled = true; };
+  }, [user]);
+
+  const isActiveSubscriber =
+    !!subscription?.is_pro &&
+    (!subscription.pro_until || new Date(subscription.pro_until) > new Date());
+
+  const openBillingPortal = async () => {
+    setPortalError(null);
+    setPortalLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('kelviq-portal', {});
+      if (error || !data?.url) throw error || new Error('No portal URL returned');
+      window.location.href = data.url;
+    } catch {
+      setPortalError("Couldn't open the billing portal. Please try again, or email us.");
+      setPortalLoading(false);
+    }
+  };
 
   // Best-effort client-side region guess, just for which price to display.
   // Falls back to the India price silently on any failure/timeout.
@@ -70,6 +108,7 @@ export default function PricingPage() {
       setShowAuthModal(true);
       return;
     }
+    if (isActiveSubscriber) return; // already subscribed — use the billing portal instead
     setCheckoutLoading(true);
     try {
       const { data, error } = await supabase.functions.invoke(CHECKOUT_FUNCTION, {
@@ -141,54 +180,88 @@ export default function PricingPage() {
             PRO
           </span>
           <h2 className="text-xl font-semibold mb-1">Pro</h2>
-          <p className={`text-sm mb-6 ${muted}`}>Make it yours</p>
 
-          <div className="flex items-center gap-2 mb-2 bg-zinc-500/10 p-1 rounded-full w-fit">
-            <button
-              onClick={() => setBilling('monthly')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${billing === 'monthly' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
-            >
-              Monthly
-            </button>
-            <button
-              onClick={() => setBilling('yearly')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${billing === 'yearly' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
-            >
-              Yearly
-            </button>
-          </div>
+          {isActiveSubscriber ? (
+            <>
+              <p className={`text-sm mb-6 ${muted}`}>You're already on Pro</p>
 
-          <div className="mb-1">
-            <span className="text-4xl font-bold tracking-tight">
-              {prices.currency}{billing === 'monthly' ? prices.monthly : prices.yearly}
-            </span>
-            <span className={`text-sm ${muted}`}> / {billing === 'monthly' ? 'month' : 'year'}</span>
-          </div>
-          {billing === 'yearly' && (
-            <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-5">
-              Equivalent to {prices.currency}{monthlyEquivalent.toFixed(2)}/month — save about {savingsPct}% vs. monthly
-            </p>
+              <div className="flex items-center gap-2 mb-5 px-3 py-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-sm font-medium w-fit">
+                <Check size={16} />
+                Active{subscription?.plan ? ` — billed ${subscription.plan}` : ''}
+                {subscription?.pro_until ? ` · ends ${new Date(subscription.pro_until).toLocaleDateString()}` : ''}
+              </div>
+
+              <p className={`text-xs mb-4 ${muted}`}>Included with your subscription:</p>
+              <ul className="space-y-3 mb-8 flex-1">
+                {PRO_FEATURES.map(f => (
+                  <li key={f} className="flex items-start gap-2 text-sm">
+                    <Check size={16} className="mt-0.5 shrink-0" />
+                    <span>{f}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <button
+                onClick={openBillingPortal}
+                disabled={portalLoading}
+                className="text-center py-3 rounded-xl border-2 border-current/20 font-medium text-sm hover:bg-zinc-500/10 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {portalLoading ? 'Opening…' : 'Manage subscription'}
+              </button>
+              {portalError && <p className="text-xs text-red-500 mt-2 text-center">{portalError}</p>}
+            </>
+          ) : (
+            <>
+              <p className={`text-sm mb-6 ${muted}`}>Make it yours</p>
+
+              <div className="flex items-center gap-2 mb-2 bg-zinc-500/10 p-1 rounded-full w-fit">
+                <button
+                  onClick={() => setBilling('monthly')}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${billing === 'monthly' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
+                >
+                  Monthly
+                </button>
+                <button
+                  onClick={() => setBilling('yearly')}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${billing === 'yearly' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
+                >
+                  Yearly
+                </button>
+              </div>
+
+              <div className="mb-1">
+                <span className="text-4xl font-bold tracking-tight">
+                  {prices.currency}{billing === 'monthly' ? prices.monthly : prices.yearly}
+                </span>
+                <span className={`text-sm ${muted}`}> / {billing === 'monthly' ? 'month' : 'year'}</span>
+              </div>
+              {billing === 'yearly' && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-5">
+                  Equivalent to {prices.currency}{monthlyEquivalent.toFixed(2)}/month — save about {savingsPct}% vs. monthly
+                </p>
+              )}
+              {billing === 'monthly' && <div className="mb-5" />}
+
+              <p className={`text-xs mb-4 ${muted}`}>Everything in Free, plus:</p>
+              <ul className="space-y-3 mb-8 flex-1">
+                {PRO_FEATURES.map(f => (
+                  <li key={f} className="flex items-start gap-2 text-sm">
+                    <Check size={16} className="mt-0.5 shrink-0" />
+                    <span>{f}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <button
+                onClick={startCheckout}
+                disabled={checkoutLoading || !subscriptionLoaded}
+                className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
+              >
+                {checkoutLoading ? 'Starting checkout…' : user ? 'Subscribe' : 'Sign in to subscribe'}
+              </button>
+              {checkoutError && <p className="text-xs text-red-500 mt-2 text-center">{checkoutError}</p>}
+            </>
           )}
-          {billing === 'monthly' && <div className="mb-5" />}
-
-          <p className={`text-xs mb-4 ${muted}`}>Everything in Free, plus:</p>
-          <ul className="space-y-3 mb-8 flex-1">
-            {PRO_FEATURES.map(f => (
-              <li key={f} className="flex items-start gap-2 text-sm">
-                <Check size={16} className="mt-0.5 shrink-0" />
-                <span>{f}</span>
-              </li>
-            ))}
-          </ul>
-
-          <button
-            onClick={startCheckout}
-            disabled={checkoutLoading}
-            className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
-          >
-            {checkoutLoading ? 'Starting checkout…' : user ? 'Subscribe' : 'Sign in to subscribe'}
-          </button>
-          {checkoutError && <p className="text-xs text-red-500 mt-2 text-center">{checkoutError}</p>}
         </div>
       </div>
 
