@@ -45,6 +45,7 @@ export default function PricingPage() {
     return param === 'yearly' ? 'yearly' : 'monthly';
   });
   const [method, setMethod] = useState<'card' | 'upi'>('card');
+  const [showMethodModal, setShowMethodModal] = useState(false);
   const { user } = useAuth();
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<'monthly' | 'yearly' | null>(null);
@@ -281,32 +282,6 @@ export default function PricingPage() {
               )}
               {billing === 'monthly' && <div className="mb-5" />}
 
-              <div className="mb-5">
-                <label className={`text-xs font-medium mb-1.5 block ${muted}`}>Pay with</label>
-                <div className="flex items-center gap-2 bg-zinc-500/10 p-1 rounded-full w-fit">
-                  <button
-                    onClick={() => setMethod('card')}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${method === 'card' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
-                  >
-                    Card
-                  </button>
-                  <button
-                    onClick={() => setMethod('upi')}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${method === 'upi' ? 'bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900' : 'opacity-60'}`}
-                  >
-                    UPI
-                  </button>
-                </div>
-                {method === 'card' ? (
-                  <p className={`text-xs mt-1.5 ${muted}`}>Auto-renews every {billing === 'monthly' ? 'month' : 'year'} until cancelled.</p>
-                ) : (
-                  <p className={`text-xs mt-1.5 ${muted}`}>
-                    One-time payment — no UPI AutoPay mandate. Doesn't auto-renew; renew
-                    manually from this page before or after it ends.
-                  </p>
-                )}
-              </div>
-
               <p className={`text-xs mb-4 ${muted}`}>Everything in Free, plus:</p>
               <ul className="space-y-3 mb-8 flex-1">
                 {PRO_FEATURES.map(f => (
@@ -318,7 +293,7 @@ export default function PricingPage() {
               </ul>
 
               <button
-                onClick={() => startCheckout()}
+                onClick={() => (user ? setShowMethodModal(true) : setShowAuthModal(true))}
                 disabled={checkoutLoading !== null || !subscriptionLoaded}
                 className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
               >
@@ -332,6 +307,56 @@ export default function PricingPage() {
 
       {showAuthModal && (
         <AuthModal isDarkMode={isDarkMode} onClose={() => setShowAuthModal(false)} />
+      )}
+
+      {showMethodModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => !checkoutLoading && setShowMethodModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`max-w-lg w-full p-6 sm:p-8 rounded-3xl shadow-2xl my-auto ${isDarkMode ? 'bg-zinc-900 text-zinc-50' : 'bg-white text-zinc-900'}`}
+          >
+            <h2 className="text-xl font-bold mb-1 tracking-tight text-center">How do you want to pay?</h2>
+            <p className={`text-sm mb-6 text-center ${muted}`}>
+              {prices.currency}{billing === 'monthly' ? prices.monthly : prices.yearly} / {billing === 'monthly' ? 'month' : 'year'}
+            </p>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <button
+                onClick={() => { setMethod('card'); startCheckout(billing, 'card'); }}
+                disabled={checkoutLoading !== null}
+                className={`text-left p-5 rounded-2xl border-2 transition-colors disabled:opacity-50 cursor-pointer ${isDarkMode ? 'border-zinc-700 hover:border-zinc-50' : 'border-zinc-200 hover:border-zinc-900'}`}
+              >
+                <div className="font-semibold mb-1">Card</div>
+                <p className={`text-xs leading-relaxed ${muted}`}>
+                  Auto-renews every {billing === 'monthly' ? 'month' : 'year'} until you cancel.
+                  No need to remember to renew.
+                </p>
+              </button>
+              <button
+                onClick={() => { setMethod('upi'); startCheckout(billing, 'upi'); }}
+                disabled={checkoutLoading !== null}
+                className={`text-left p-5 rounded-2xl border-2 transition-colors disabled:opacity-50 cursor-pointer ${isDarkMode ? 'border-zinc-700 hover:border-zinc-50' : 'border-zinc-200 hover:border-zinc-900'}`}
+              >
+                <div className="font-semibold mb-1">UPI</div>
+                <p className={`text-xs leading-relaxed ${muted}`}>
+                  One-time payment, no autopay mandate. Does <strong className="text-current">not</strong> auto-renew
+                  — you'll renew it manually from this page.
+                </p>
+              </button>
+            </div>
+            {checkoutLoading !== null && <p className={`text-xs mt-4 text-center ${muted}`}>Starting checkout…</p>}
+            {checkoutError && <p className="text-xs text-red-500 mt-4 text-center">{checkoutError}</p>}
+            <button
+              onClick={() => setShowMethodModal(false)}
+              disabled={checkoutLoading !== null}
+              className="mt-4 w-full py-2 font-medium hover:opacity-60 transition-opacity cursor-pointer text-sm opacity-50 disabled:opacity-30"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
 
       <div className="max-w-2xl mx-auto px-6 pb-10">
