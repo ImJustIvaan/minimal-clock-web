@@ -4,11 +4,12 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { Sun, Moon, Clock, Timer, Play, Pause, RotateCcw, Hourglass, Globe, Search, X, CalendarClock, Share2, Check, User, LogOut, Bell, BellOff, Download, EyeOff, Eye, Type, Smartphone, Pin, Trash2, Plus, Tags, Palette, Crown, Lock, Image as ImageIcon } from 'lucide-react';
+import { Sun, Moon, Clock, Timer, Play, Pause, RotateCcw, Hourglass, Globe, Search, X, CalendarClock, Share2, Check, User, LogOut, Bell, BellOff, Download, EyeOff, Eye, Type, Smartphone, Pin, Trash2, Plus, Tags, Palette, Crown, Lock, Image as ImageIcon, Settings, Monitor } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
 import { supabase } from './lib/supabaseClient';
 import { useAuth } from './lib/useAuth';
+import { openAccountSettings } from './lib/authgear';
 import AuthModal from './components/AuthModal';
 import { playSound, SOUND_OPTIONS } from './lib/sounds';
 import { CLOCK_THEMES, COUNTDOWN_ANIMATIONS, resizeImageToDataUrl, type ClockThemeId, type CountdownAnimationId } from './lib/proFeatures';
@@ -1438,11 +1439,28 @@ export default function App() {
                   className={`absolute right-0 mt-1 rounded-xl shadow-xl overflow-hidden ${isDarkMode ? 'bg-zinc-900' : 'bg-white'}`}
                 >
                   <button
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      openAccountSettings();
+                    }}
+                    className="flex items-center gap-2 px-4 py-3 text-sm font-medium hover:bg-zinc-500/10 transition-colors cursor-pointer whitespace-nowrap w-full"
+                  >
+                    <Settings size={16} />
+                    Account Settings
+                  </button>
+                  <a
+                    href="/download"
+                    className="flex items-center gap-2 px-4 py-3 text-sm font-medium hover:bg-zinc-500/10 transition-colors cursor-pointer whitespace-nowrap w-full border-t border-current/10"
+                  >
+                    <Monitor size={16} />
+                    Get the App
+                  </a>
+                  <button
                     onClick={async () => {
                       await supabase.auth.signOut();
                       setShowAccountMenu(false);
                     }}
-                    className="flex items-center gap-2 px-4 py-3 text-sm font-medium hover:bg-zinc-500/10 transition-colors cursor-pointer whitespace-nowrap w-full"
+                    className="flex items-center gap-2 px-4 py-3 text-sm font-medium hover:bg-zinc-500/10 transition-colors cursor-pointer whitespace-nowrap w-full border-t border-current/10"
                   >
                     <LogOut size={16} />
                     Sign Out

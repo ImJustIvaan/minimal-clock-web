@@ -1,4 +1,4 @@
-import authgear from '@authgear/web';
+import authgear, { Page } from '@authgear/web';
 
 // Set these in the environment (.env / Vercel/host env vars):
 //   VITE_AUTHGEAR_CLIENT_ID
@@ -31,6 +31,14 @@ export async function startAuthgearLogin() {
     // (password, Google, etc.) — no need to build that UI ourselves.
     prompt: 'login',
   });
+}
+
+// Opens Authgear's own hosted account settings page — change password,
+// connect/disconnect social providers, set up a passkey or authenticator
+// app, change email, manage sessions. No custom UI needed for any of that.
+export async function openAccountSettings() {
+  await ensureAuthgearConfigured();
+  authgear.open(Page.Settings);
 }
 
 export { authgear };
