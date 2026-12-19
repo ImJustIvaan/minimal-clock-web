@@ -33,8 +33,7 @@ export default function AuthRedirectPage() {
         }
 
         const { error: otpError } = await supabase.auth.verifyOtp({
-          email: data.email,
-          token: data.hashedToken,
+          token_hash: data.hashedToken,
           type: 'magiclink',
         });
         if (otpError) throw otpError;
