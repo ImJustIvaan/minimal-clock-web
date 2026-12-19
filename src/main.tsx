@@ -7,6 +7,7 @@ import SupportPage from './SupportPage.tsx';
 import PricingPage from './PricingPage.tsx';
 import RefundPage from './RefundPage.tsx';
 import TermsPage from './TermsPage.tsx';
+import AuthRedirectPage from './AuthRedirectPage.tsx';
 import './index.css';
 
 // Minimal Clock moved from time.ivaan.cc to clock.gominimal.app. Send
@@ -31,6 +32,7 @@ if (window.location.hostname === OLD_HOST || window.location.hostname === `www.$
     path === '/pricing' ? PricingPage :
     path === '/refund' ? RefundPage :
     path === '/terms' ? TermsPage :
+    path === '/auth-redirect' ? AuthRedirectPage :
     App;
 
   createRoot(document.getElementById('root')!).render(
