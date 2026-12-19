@@ -34,9 +34,10 @@ export default function AuthRedirectPage() {
         if (otpError) throw otpError;
 
         window.location.replace('/');
-      } catch (e) {
+      } catch (e: any) {
         console.error('Auth redirect failed', e);
-        setError('Sign-in failed. Please try again.');
+        const detail = e?.message || e?.error_description || e?.context?.description || JSON.stringify(e);
+        setError(`Sign-in failed: ${detail}`);
       }
     })();
   }, []);
