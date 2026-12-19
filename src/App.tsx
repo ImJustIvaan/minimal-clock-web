@@ -861,12 +861,18 @@ export default function App() {
     return { days, hours, minutes, seconds };
   })();
 
-  // Suppress confetti on initial load if countdown is already past its target
-  const confettiInitialized = useRef(false);
-  if (!confettiInitialized.current) {
-    confettiInitialized.current = true;
-    if (countdownDone) countdownWasDone.current = true;
-  }
+  // Suppress confetti when a countdown is already past its target the first
+  // time we see it — not just on initial mount, but also when the Supabase
+  // sync effect replaces an empty/local countdown list with the real one
+  // after sign-in, which happens on a later render than mount.
+  const lastSeenCountdownId = useRef<string | null>(null);
+  useEffect(() => {
+    const id = activeCountdown?.id ?? null;
+    if (id !== lastSeenCountdownId.current) {
+      lastSeenCountdownId.current = id;
+      countdownWasDone.current = countdownDone;
+    }
+  }, [activeCountdown?.id, countdownDone]);
 
   // Fire notification + confetti when countdown flips to done
   useEffect(() => {

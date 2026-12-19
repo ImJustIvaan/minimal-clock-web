@@ -1,8 +1,23 @@
 import { useState, useEffect } from 'react';
 import { Check, Clock } from 'lucide-react';
+import confetti from 'canvas-confetti';
 import { supabase } from './lib/supabaseClient';
 import { useAuth } from './lib/useAuth';
 import AuthModal from './components/AuthModal';
+
+function triggerWelcomeConfetti() {
+  const duration = 3000;
+  const animationEnd = Date.now() + duration;
+  const defaults = { startVelocity: 30, spread: 360, ticks: 60, zIndex: 100 };
+  const randomInRange = (min: number, max: number) => Math.random() * (max - min) + min;
+  const interval: ReturnType<typeof setInterval> = setInterval(() => {
+    const timeLeft = animationEnd - Date.now();
+    if (timeLeft <= 0) return clearInterval(interval);
+    const particleCount = 50 * (timeLeft / duration);
+    confetti(Object.assign({}, defaults, { particleCount, origin: { x: randomInRange(0.1, 0.3), y: Math.random() - 0.2 } }));
+    confetti(Object.assign({}, defaults, { particleCount, origin: { x: randomInRange(0.7, 0.9), y: Math.random() - 0.2 } }));
+  }, 250);
+}
 
 const SUPPORT_EMAIL = 'minimalclock@ivaan.cc';
 
@@ -55,6 +70,8 @@ export default function PricingPage() {
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
+  const [showWelcomeToPro, setShowWelcomeToPro] = useState(false);
+  const [checkoutSuccess] = useState(() => new URLSearchParams(window.location.search).get('checkout') === 'success');
 
   useEffect(() => {
     if (!user) { setSubscription(null); setSubscriptionLoaded(true); return; }
@@ -72,6 +89,39 @@ export default function PricingPage() {
       });
     return () => { cancelled = true; };
   }, [user]);
+
+  // After a successful checkout redirect, the webhook that marks is_pro
+  // true may not have landed yet — poll briefly instead of relying on the
+  // single fetch above, then celebrate once it confirms Pro is active.
+  useEffect(() => {
+    if (!checkoutSuccess || !user) return;
+    let cancelled = false;
+    let attempts = 0;
+    const poll = async () => {
+      const { data } = await supabase
+        .from('subscriptions')
+        .select('is_pro, plan, pro_until, gateway, billing_mode')
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (cancelled) return;
+      const expired = !!data?.pro_until && new Date(data.pro_until) <= new Date();
+      const active = !!data?.is_pro && !expired;
+      if (active) {
+        setSubscription(data);
+        setSubscriptionLoaded(true);
+        setShowWelcomeToPro(true);
+        triggerWelcomeConfetti();
+        const url = new URL(window.location.href);
+        url.searchParams.delete('checkout');
+        window.history.replaceState({}, '', url.toString());
+        return;
+      }
+      attempts += 1;
+      if (attempts < 10) setTimeout(poll, 2000);
+    };
+    poll();
+    return () => { cancelled = true; };
+  }, [checkoutSuccess, user]);
 
   const isManualBilling = subscription?.billing_mode === 'manual';
   const isExpired = !!subscription?.pro_until && new Date(subscription.pro_until) <= new Date();
@@ -307,6 +357,30 @@ export default function PricingPage() {
 
       {showAuthModal && (
         <AuthModal isDarkMode={isDarkMode} onClose={() => setShowAuthModal(false)} />
+      )}
+
+      {showWelcomeToPro && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={`max-w-sm w-full p-8 rounded-3xl shadow-2xl text-center ${isDarkMode ? 'bg-zinc-900 text-zinc-50' : 'bg-white text-zinc-900'}`}>
+            <div className="text-5xl mb-4">🎉</div>
+            <h2 className="text-2xl font-bold tracking-tight mb-2">Welcome to Pro!</h2>
+            <p className={`text-sm mb-6 ${muted}`}>
+              Custom themes, sounds, countdown animations, and photo backgrounds are all unlocked now.
+            </p>
+            <a
+              href="/"
+              className="block text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity"
+            >
+              Explore perks
+            </a>
+            <button
+              onClick={() => setShowWelcomeToPro(false)}
+              className="mt-3 text-xs opacity-50 hover:opacity-80 transition-opacity cursor-pointer"
+            >
+              Maybe later
+            </button>
+          </div>
+        </div>
       )}
 
       {showMethodModal && (
