@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { authgear, ensureAuthgearConfigured } from './lib/authgear';
 import { supabase } from './lib/supabaseClient';
 
@@ -9,8 +9,14 @@ import { supabase } from './lib/supabaseClient';
 // knows about Supabase sessions) just works.
 export default function AuthRedirectPage() {
   const [error, setError] = useState<string | null>(null);
+  // StrictMode double-invokes effects; the auth code is single-use, so a
+  // second finishAuthentication() call would fail with invalid_grant.
+  const ranRef = useRef(false);
 
   useEffect(() => {
+    if (ranRef.current) return;
+    ranRef.current = true;
+
     (async () => {
       try {
         await ensureAuthgearConfigured();
@@ -34,10 +40,9 @@ export default function AuthRedirectPage() {
         if (otpError) throw otpError;
 
         window.location.replace('/');
-      } catch (e: any) {
+      } catch (e) {
         console.error('Auth redirect failed', e);
-        const detail = e?.message || e?.error_description || e?.context?.description || JSON.stringify(e);
-        setError(`Sign-in failed: ${detail}`);
+        setError('Sign-in failed. Please try again.');
       }
     })();
   }, []);
