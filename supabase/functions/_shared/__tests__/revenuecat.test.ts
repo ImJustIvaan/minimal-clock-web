@@ -18,6 +18,7 @@ import {
   buildRefundReceipt,
   buildSubscriptionReceipt,
   resolveRevenueCatProductId,
+  type RevenueCatOneTimePurchase,
   type RevenueCatPayment,
   type RevenueCatPeriod,
 } from "../revenuecat.ts";
@@ -70,8 +71,23 @@ test("buildSubscriptionReceipt: a trial period has no payment (null)", () => {
 });
 
 test("buildOneTimeReceipt: shapes purchase + payment as external_purchase objects", () => {
-  const body = buildOneTimeReceipt(samplePeriod, samplePayment);
+  const oneTimePurchase: RevenueCatOneTimePurchase = {
+    customerId: "user-123",
+    sourcePurchaseIdentifier: "kelviq-order-1",
+    sourceProductIdentifier: "minimal_pro_onetime_monthly",
+    status: "owned",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const body = buildOneTimeReceipt(oneTimePurchase, samplePayment);
   assert.equal(body.purchase?.object, "external_purchase");
+  assert.equal(body.purchase?.source_purchase_identifier, "kelviq-order-1");
+  assert.equal(body.purchase?.status, "owned");
+  // Confirmed against a live RevenueCat 400 response: these subscription-only
+  // fields are rejected ("extra fields not permitted") on external_purchase.
+  assert.equal((body.purchase as any).source_subscription_identifier, undefined);
+  assert.equal((body.purchase as any).current_period_starts_at, undefined);
+  assert.equal((body.purchase as any).gives_access, undefined);
+  assert.equal((body.purchase as any).auto_renewal_status, undefined);
   assert.equal(body.payment?.object, "external_purchase_payment");
 });
 

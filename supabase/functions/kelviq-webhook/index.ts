@@ -57,6 +57,7 @@ import {
   postExternalReceipt,
   resolveRevenueCatProductId,
   RevenueCatApiError,
+  type RevenueCatOneTimePurchase,
   type RevenueCatPayment,
   type RevenueCatPeriod,
 } from "../_shared/revenuecat.ts";
@@ -245,21 +246,18 @@ Deno.serve(async (req) => {
     const amount: number | undefined = obj.amount ?? obj.total;
     const currency: string | undefined = obj.currency;
     if (productId && orderId) {
-      const period: RevenueCatPeriod = {
+      const purchase: RevenueCatOneTimePurchase = {
         customerId: userId,
-        sourceSubscriptionIdentifier: orderId,
+        sourcePurchaseIdentifier: orderId,
         sourceProductIdentifier: productId,
-        currentPeriodStartsAt: now.toISOString(),
-        currentPeriodEndsAt: proUntil,
-        givesAccess: true,
-        status: "active",
+        status: "owned",
         updatedAt: now.toISOString(),
       };
       const payment: RevenueCatPayment | null =
         amount != null && currency
           ? { sourceSubscriptionIdentifier: orderId, paymentIdentifier: orderId, processedAt: now.toISOString(), gross: amount, currency }
           : null;
-      await mirrorToRevenueCat(buildOneTimeReceipt(period, payment), `one-time order ${orderId}`);
+      await mirrorToRevenueCat(buildOneTimeReceipt(purchase, payment), `one-time order ${orderId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_ONETIME_* configured for plan=${plan} — skipping RevenueCat mirror`);
     }

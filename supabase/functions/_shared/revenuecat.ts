@@ -111,17 +111,36 @@ export function buildSubscriptionReceipt(period: RevenueCatPeriod, payment: Reve
   };
 }
 
-/** A one-time (non-recurring) purchase. RevenueCat's docs do not publish
- * the full field list for `external_purchase` the way they do for
- * `external_subscription` — this mirrors the subscription shape per the
- * one-time notes that ARE documented (status can be "refunded" directly
- * on the purchase object, rather than only via a separate refund
- * payment). Verify against RevenueCat's current docs before relying on
- * this for a real one-time integration; this beta's docs for this object
- * were incomplete as of December 2026. */
-export function buildOneTimeReceipt(period: RevenueCatPeriod, payment: RevenueCatPayment | null): ExternalReceiptBody {
+/** A one-time (non-recurring) purchase. CONFIRMED against a live API
+ * response (December 2026): `external_purchase` is NOT period-shaped like
+ * `external_subscription` — RevenueCat rejects
+ * `source_subscription_identifier`, `current_period_starts_at`,
+ * `current_period_ends_at`, `gives_access`, and `auto_renewal_status` on
+ * this object type ("extra fields not permitted"), and requires
+ * `source_purchase_identifier` instead of `source_subscription_identifier`,
+ * with `status` restricted to `"owned"` or `"refunded"` (access duration
+ * for a one-time product is governed by the product's own configuration
+ * in the RevenueCat dashboard, not by fields in this payload). */
+export interface RevenueCatOneTimePurchase {
+  customerId: string;
+  sourcePurchaseIdentifier: string;
+  sourceProductIdentifier: string;
+  status: "owned" | "refunded";
+  updatedAt: string;
+  environment?: "production" | "sandbox";
+}
+
+export function buildOneTimeReceipt(purchase: RevenueCatOneTimePurchase, payment: RevenueCatPayment | null): ExternalReceiptBody {
   return {
-    purchase: purchaseObject(period, "external_purchase"),
+    purchase: {
+      object: "external_purchase",
+      customer_id: purchase.customerId,
+      source_purchase_identifier: purchase.sourcePurchaseIdentifier,
+      source_product_identifier: purchase.sourceProductIdentifier,
+      status: purchase.status,
+      updated_at: purchase.updatedAt,
+      environment: purchase.environment ?? "production",
+    },
     payment: payment ? paymentObject(payment, "external_purchase_payment") : null,
   };
 }
