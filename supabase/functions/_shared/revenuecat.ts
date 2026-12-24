@@ -228,3 +228,156 @@ export function resolveRevenueCatProductId(
         : "REVENUECAT_PRODUCT_ID_MONTHLY";
   return getEnv(key) ?? null;
 }
+
+// --- Net payout (vs. gross customer price) -------------------------------
+//
+// The user wants RevenueCat's revenue graph to show what Kelviq actually
+// pays out, not what the customer was charged. RevenueCat's
+// `amount_in_local_currency.gross` field on a payment is the ONLY monetary
+// field this API accepts (confirmed live: every guess at a `tax`,
+// `commission`, or `proceeds` field on the payment/PATCH-tax-or-commission
+// endpoint was rejected with "Extra inputs are not permitted" — RevenueCat
+// does not expose a gross/net split in this beta for custom billing
+// providers), and whatever `gross` is sent is what drives the subscriber's
+// `price` field and RevenueCat's dashboard revenue/MRR charts, used as-is
+// with no automatic deduction. So: we send NET PAYOUT in that field, and
+// separately record the full gross/fee/tax/net breakdown as RevenueCat
+// "subscriber attributes" (a stable, non-beta, generally available API —
+// see `postSubscriberAttributes` below) so gross stays visible on each
+// subscriber's profile without it driving the aggregate graph.
+//
+// PREFER A REAL PAYOUT FIGURE OVER THIS ESTIMATE. Kelviq's webhook
+// payloads for subscription.created/updated and order.* do NOT include a
+// fee/net/payout field (confirmed against Kelviq's docs, December 2026)
+// — only the `invoice.paid` event does (`platform_fee`,
+// `platform_fee_currency`, `transaction_id`), and this app does not
+// currently subscribe to or store that event. Kelviq's
+// `GET /transaction/{id}/` endpoint DOES return an authoritative
+// `netPayout` (confirmed reachable with the existing KELVIQ_API_KEY
+// secret), but requires the transaction_id that only `invoice.paid`
+// carries. Wiring that up is a documented follow-up (see
+// docs/revenuecat-kelviq-integration.md) — not done here because it needs
+// a new webhook event handled and a transaction id persisted first. Until
+// then, this computes an ESTIMATE from Kelviq's published fee schedule
+// (https://docs.kelviq.com/getstarted/fees, https://kelviq.com/pricing,
+// fetched December 2026):
+//   - 2.9% + $0.40 per successful transaction up to $5,000 lifetime volume,
+//     then 3.5% + $0.40 after.
+//   - +0.7% additional on recurring (subscription) charges.
+//   - +1.5% additional on international (non-US) cards.
+//   - Fee is computed on the full amount charged (gross, tax included).
+//   - Declined/failed charges have no fee; refunds do not return the fee;
+//     disputes are a flat $15 regardless of outcome (none of this applies
+//     to the net-payout estimate below, which is only for a successful
+//     charge or its full-refund reversal).
+//
+// ASSUMPTIONS baked into the constants below (change these if you know
+// better, e.g. once real cumulative-volume/card-origin data is available):
+//   - Assumes the post-$5,000-threshold rate (3.5%, not 2.9%) — the more
+//     conservative choice so the estimate doesn't overstate payout.
+//   - Assumes a DOMESTIC (US) card — no +1.5% international surcharge —
+//     since Minimal has no per-customer card-origin data. This likely
+//     UNDERSTATES the fee (and so OVERSTATES net payout) for non-US
+//     cardholders; adjust KELVIQ_INTERNATIONAL_SURCHARGE_PERCENT per
+//     customer once that data is available.
+//   - Assumes zero tax (Kelviq's webhook payloads carry no tax field for
+//     these event types) — if Kelviq is collecting tax on these charges,
+//     this estimate OVERSTATES net payout by that amount.
+//   - The $0.40 fixed fee is only applied when the charge currency is USD
+//     (Kelviq's fee schedule prices the fixed fee in USD; this is a
+//     simplification for other currencies, not a confirmed conversion).
+export const KELVIQ_BASE_FEE_PERCENT = 0.035;
+export const KELVIQ_RECURRING_SURCHARGE_PERCENT = 0.007;
+export const KELVIQ_INTERNATIONAL_SURCHARGE_PERCENT = 0; // not applied by default; see note above
+export const KELVIQ_FIXED_FEE_USD = 0.4;
+export const KELVIQ_ASSUMED_TAX = 0; // unknown per-transaction; see note above
+
+export interface KelviqNetPayout {
+  gross: number;
+  fee: number;
+  tax: number;
+  net: number;
+  currency: string;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/** Estimates Kelviq's net payout for a charge from its published fee
+ * schedule. See the file-level comment above for the assumptions this
+ * bakes in — prefer a real `netPayout` from Kelviq's transaction API or a
+ * `net_payout`/`payout_amount` field on the webhook payload when either is
+ * available (see `resolveKelviqNetPayout`). */
+export function computeKelviqNetPayout(
+  gross: number,
+  currency: string,
+  opts: { recurring: boolean },
+): KelviqNetPayout {
+  const feePercent =
+    KELVIQ_BASE_FEE_PERCENT +
+    (opts.recurring ? KELVIQ_RECURRING_SURCHARGE_PERCENT : 0) +
+    KELVIQ_INTERNATIONAL_SURCHARGE_PERCENT;
+  const fixedFee = currency.toUpperCase() === "USD" ? KELVIQ_FIXED_FEE_USD : 0;
+  const fee = round2(gross * feePercent + fixedFee);
+  const tax = KELVIQ_ASSUMED_TAX;
+  const net = round2(gross - fee - tax);
+  return { gross, fee, tax, net, currency };
+}
+
+/** Prefers a real payout figure from the webhook payload itself
+ * (`net_payout` / `payout_amount`, checked defensively in case Kelviq adds
+ * one — not currently documented) over the fee-schedule estimate. */
+export function resolveKelviqNetPayout(
+  gross: number,
+  currency: string,
+  opts: { recurring: boolean; webhookObject?: Record<string, unknown> },
+): KelviqNetPayout {
+  const real = opts.webhookObject?.net_payout ?? opts.webhookObject?.payout_amount;
+  if (typeof real === "number") {
+    return { gross, fee: round2(gross - real), tax: 0, net: round2(real), currency };
+  }
+  return computeKelviqNetPayout(gross, currency, opts);
+}
+
+/** RevenueCat's standard (non-beta, generally available) Subscriber
+ * Attributes API — used here to record the gross/fee/tax/net breakdown on
+ * each subscriber's profile (visible in the RevenueCat dashboard) since
+ * the External Purchases API itself has no gross/net split (see note
+ * above). Confirmed live: accepts arbitrary custom attribute keys with no
+ * special opt-in, unlike purchase/subscription-level `metadata`. */
+export async function postSubscriberAttributes(
+  secretApiKey: string,
+  appUserId: string,
+  attributes: Record<string, string>,
+  baseUrl: string = REVENUECAT_API_BASE_URL,
+): Promise<void> {
+  const body = {
+    attributes: Object.fromEntries(Object.entries(attributes).map(([k, v]) => [k, { value: v }])),
+  };
+  const res = await fetch(`${baseUrl}/v1/subscribers/${encodeURIComponent(appUserId)}/attributes`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${secretApiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new RevenueCatApiError(res.status, text);
+  }
+}
+
+/** Builds the standard set of subscriber attributes recording a charge's
+ * gross/fee/tax/net breakdown, keyed consistently so they're easy to find
+ * on a subscriber's profile in the RevenueCat dashboard. */
+export function kelviqPayoutAttributes(payout: KelviqNetPayout): Record<string, string> {
+  return {
+    kelviq_gross_amount: payout.gross.toFixed(2),
+    kelviq_fees: payout.fee.toFixed(2),
+    kelviq_tax: payout.tax.toFixed(2),
+    kelviq_net_payout: payout.net.toFixed(2),
+    kelviq_currency: payout.currency,
+  };
+}

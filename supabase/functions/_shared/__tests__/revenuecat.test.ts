@@ -17,6 +17,9 @@ import {
   buildOneTimeReceipt,
   buildRefundReceipt,
   buildSubscriptionReceipt,
+  computeKelviqNetPayout,
+  kelviqPayoutAttributes,
+  resolveKelviqNetPayout,
   resolveRevenueCatProductId,
   type RevenueCatOneTimePurchase,
   type RevenueCatPayment,
@@ -106,6 +109,56 @@ test("buildRefundReceipt: always negates gross even if given a negative number",
 test("buildRefundReceipt: supports the one-time payment kind", () => {
   const body = buildRefundReceipt("order-1", "refund-3", "2026-01-15T00:00:00.000Z", 99, "INR", "external_purchase_payment");
   assert.equal(body.payment?.object, "external_purchase_payment");
+});
+
+test("computeKelviqNetPayout: recurring monthly ($1.16 USD) matches worked example", () => {
+  const payout = computeKelviqNetPayout(1.16, "USD", { recurring: true });
+  // 3.5% base + 0.7% recurring = 4.2%; fee = 1.16*0.042 + 0.40 = 0.44872 -> 0.45
+  assert.equal(payout.fee, 0.45);
+  assert.equal(payout.net, 0.71);
+  assert.equal(payout.tax, 0);
+});
+
+test("computeKelviqNetPayout: recurring yearly ($11.68 USD) matches worked example", () => {
+  const payout = computeKelviqNetPayout(11.68, "USD", { recurring: true });
+  // fee = 11.68*0.042 + 0.40 = 0.89056 -> 0.89
+  assert.equal(payout.fee, 0.89);
+  assert.equal(payout.net, 10.79);
+});
+
+test("computeKelviqNetPayout: one-time (non-recurring) has no recurring surcharge", () => {
+  const payout = computeKelviqNetPayout(1.16, "USD", { recurring: false });
+  // fee = 1.16*0.035 + 0.40 = 0.4406 -> 0.44
+  assert.equal(payout.fee, 0.44);
+  assert.equal(payout.net, 0.72);
+});
+
+test("computeKelviqNetPayout: fixed fee only applied for USD", () => {
+  const payout = computeKelviqNetPayout(100, "INR", { recurring: false });
+  assert.equal(payout.fee, 3.5); // 100 * 0.035, no $0.40 fixed component
+  assert.equal(payout.net, 96.5);
+});
+
+test("resolveKelviqNetPayout: prefers a real net_payout field on the webhook object over the estimate", () => {
+  const payout = resolveKelviqNetPayout(10, "USD", { recurring: true, webhookObject: { net_payout: 8.5 } });
+  assert.equal(payout.net, 8.5);
+  assert.equal(payout.fee, 1.5);
+});
+
+test("resolveKelviqNetPayout: falls back to the fee-schedule estimate when no real field is present", () => {
+  const payout = resolveKelviqNetPayout(1.16, "USD", { recurring: true, webhookObject: { amount: 1.16 } });
+  assert.equal(payout.net, 0.71);
+});
+
+test("kelviqPayoutAttributes: formats a payout breakdown as subscriber attribute strings", () => {
+  const attrs = kelviqPayoutAttributes({ gross: 1.16, fee: 0.45, tax: 0, net: 0.71, currency: "USD" });
+  assert.deepEqual(attrs, {
+    kelviq_gross_amount: "1.16",
+    kelviq_fees: "0.45",
+    kelviq_tax: "0.00",
+    kelviq_net_payout: "0.71",
+    kelviq_currency: "USD",
+  });
 });
 
 test("resolveRevenueCatProductId: recurring monthly/yearly", () => {

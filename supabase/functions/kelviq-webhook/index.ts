@@ -54,9 +54,13 @@ import {
   buildOneTimeReceipt,
   buildRefundReceipt,
   buildSubscriptionReceipt,
+  kelviqPayoutAttributes,
   postExternalReceipt,
+  postSubscriberAttributes,
+  resolveKelviqNetPayout,
   resolveRevenueCatProductId,
   RevenueCatApiError,
+  type KelviqNetPayout,
   type RevenueCatOneTimePurchase,
   type RevenueCatPayment,
   type RevenueCatPeriod,
@@ -132,6 +136,25 @@ function getEnv(name: string): string | undefined {
   return Deno.env.get(name);
 }
 
+/** Records the gross/fee/tax/net breakdown on the subscriber's RevenueCat
+ * profile (see postSubscriberAttributes in _shared/revenuecat.ts for why —
+ * the External Purchases API has no gross/net split, so the payment's
+ * `amount_in_local_currency.gross` field carries NET payout instead, and
+ * this is how the original gross customer price stays visible). */
+async function mirrorPayoutAttributes(customerId: string, payout: KelviqNetPayout, context: string) {
+  const secretKey = Deno.env.get("REVENUECAT_SECRET_API_KEY");
+  if (!secretKey) return;
+  try {
+    await postSubscriberAttributes(secretKey, customerId, kelviqPayoutAttributes(payout));
+  } catch (err) {
+    if (err instanceof RevenueCatApiError) {
+      console.error(`kelviq-webhook: RevenueCat subscriber attributes failed (${context})`, err.status, err.body);
+    } else {
+      console.error(`kelviq-webhook: RevenueCat subscriber attributes threw (${context})`, err);
+    }
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });
@@ -204,17 +227,25 @@ Deno.serve(async (req) => {
       console.error("kelviq-webhook: refund event missing required fields — adjust REFUND_EVENTS field mapping to match Kelviq's real payload", JSON.stringify(obj));
     } else {
       const isOneTime = obj.metadata?.billing_mode === "manual";
+      // The payout impact of a refund is the FULL gross amount, not
+      // gross-minus-fee: Kelviq's fee page states refunds do NOT return
+      // the original transaction fee, so that fee was already paid out
+      // and gone before the refund — the whole refunded gross comes back
+      // out of payout. (Net payout of the ORIGINAL charge already
+      // accounted for the fee once; this refund removes the rest.)
+      const payout: KelviqNetPayout = { gross: grossRefunded, fee: 0, tax: 0, net: grossRefunded, currency };
       await mirrorToRevenueCat(
         buildRefundReceipt(
           sourceSubscriptionIdentifier,
           refundId,
           new Date().toISOString(),
-          grossRefunded,
+          payout.net,
           currency,
           isOneTime ? "external_purchase_payment" : "external_subscription_payment",
         ),
         `refund ${refundId}`,
       );
+      await mirrorPayoutAttributes(userId, { ...payout, gross: -payout.gross, net: -payout.net }, `refund ${refundId}`);
     }
     return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
@@ -253,10 +284,12 @@ Deno.serve(async (req) => {
         status: "owned",
         updatedAt: now.toISOString(),
       };
-      const payment: RevenueCatPayment | null =
-        amount != null && currency
-          ? { sourceSubscriptionIdentifier: orderId, paymentIdentifier: orderId, processedAt: now.toISOString(), gross: amount, currency }
-          : null;
+      let payment: RevenueCatPayment | null = null;
+      if (amount != null && currency) {
+        const payout = resolveKelviqNetPayout(amount, currency, { recurring: false, webhookObject: obj });
+        payment = { sourceSubscriptionIdentifier: orderId, paymentIdentifier: orderId, processedAt: now.toISOString(), gross: payout.net, currency };
+        await mirrorPayoutAttributes(userId, payout, `one-time order ${orderId}`);
+      }
       await mirrorToRevenueCat(buildOneTimeReceipt(purchase, payment), `one-time order ${orderId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_ONETIME_* configured for plan=${plan} — skipping RevenueCat mirror`);
@@ -307,10 +340,12 @@ Deno.serve(async (req) => {
       const paymentAmount: number | undefined = obj.amount ?? obj.price;
       const currency: string | undefined = obj.currency;
       const chargeId: string | undefined = obj.latest_charge_id ?? obj.payment_id;
-      const payment: RevenueCatPayment | null =
-        type === "subscription.created" && chargeId && paymentAmount != null && currency
-          ? { sourceSubscriptionIdentifier: subscriptionId, paymentIdentifier: chargeId, processedAt: now, gross: paymentAmount, currency }
-          : null;
+      let payment: RevenueCatPayment | null = null;
+      if (type === "subscription.created" && chargeId && paymentAmount != null && currency) {
+        const payout = resolveKelviqNetPayout(paymentAmount, currency, { recurring: true, webhookObject: obj });
+        payment = { sourceSubscriptionIdentifier: subscriptionId, paymentIdentifier: chargeId, processedAt: now, gross: payout.net, currency };
+        await mirrorPayoutAttributes(userId, payout, `${type} ${subscriptionId}`);
+      }
       await mirrorToRevenueCat(buildSubscriptionReceipt(period, payment), `${type} ${subscriptionId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_* configured for plan=${plan} — skipping RevenueCat mirror`);
