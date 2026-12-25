@@ -14,13 +14,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildOneTimePurchaseCorrection,
   buildOneTimeReceipt,
   buildRefundReceipt,
   buildSubscriptionReceipt,
   computeKelviqNetPayout,
   kelviqPayoutAttributes,
+  oneTimePurchasePaymentIdentifier,
+  refundPaymentIdentifier,
   resolveKelviqNetPayout,
   resolveRevenueCatProductId,
+  subscriptionPaymentIdentifier,
   type RevenueCatOneTimePurchase,
   type RevenueCatPayment,
   type RevenueCatPeriod,
@@ -181,4 +185,75 @@ test("resolveRevenueCatProductId: one-time (manual/UPI) monthly/yearly", () => {
 
 test("resolveRevenueCatProductId: returns null (not a default/guess) when unconfigured", () => {
   assert.equal(resolveRevenueCatProductId("monthly", "auto", () => undefined), null);
+});
+
+// --- Idempotent payment identifiers ---------------------------------------
+//
+// Regression coverage for the December 2026 duplicate-transaction
+// incident: a backfill/correction script invented a fresh identifier each
+// run instead of deriving the same one the live webhook would, creating a
+// second RevenueCat transaction for the same real-world charge.
+
+test("subscriptionPaymentIdentifier: same subscription + charge always derives the same identifier (replayed webhook)", () => {
+  const a = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  const b = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  assert.equal(a, b);
+});
+
+test("subscriptionPaymentIdentifier: a genuine renewal (new chargeId) gets a distinct identifier", () => {
+  const initial = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  const renewal = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-2");
+  assert.notEqual(initial, renewal);
+});
+
+test("subscriptionPaymentIdentifier: different subscriptions never collide even with the same chargeId", () => {
+  const a = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  const b = subscriptionPaymentIdentifier("kelviq-sub-xyz", "charge-1");
+  assert.notEqual(a, b);
+});
+
+test("oneTimePurchasePaymentIdentifier: stable across repeated backfill/correction runs for the same order", () => {
+  const a = oneTimePurchasePaymentIdentifier("kelviq-order-1");
+  const b = oneTimePurchasePaymentIdentifier("kelviq-order-1");
+  assert.equal(a, b);
+});
+
+test("refundPaymentIdentifier: stable for the same refund, distinct from the original charge's identifier", () => {
+  const charge = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  const refundA = refundPaymentIdentifier("kelviq-sub-abc", "refund-1");
+  const refundB = refundPaymentIdentifier("kelviq-sub-abc", "refund-1");
+  assert.equal(refundA, refundB);
+  assert.notEqual(refundA, charge);
+});
+
+test("buildOneTimePurchaseCorrection: requires a payment (not nullable) -- a payment-only resend is silently ignored by RevenueCat for one-time purchases", () => {
+  const purchase: RevenueCatOneTimePurchase = {
+    customerId: "user-123",
+    sourcePurchaseIdentifier: "kelviq-order-1",
+    sourceProductIdentifier: "minimal_pro_onetime_monthly",
+    status: "owned",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+  };
+  const payment: RevenueCatPayment = {
+    sourceSubscriptionIdentifier: "kelviq-order-1",
+    paymentIdentifier: oneTimePurchasePaymentIdentifier("kelviq-order-1"),
+    processedAt: "2026-01-01T00:00:00.000Z",
+    gross: 0.62,
+    currency: "USD",
+  };
+  const body = buildOneTimePurchaseCorrection(purchase, payment);
+  // The purchase object is always present -- a correction can never be
+  // payment-only, which is exactly what RevenueCat silently ignores.
+  assert.notEqual(body.purchase, null);
+  assert.notEqual(body.payment, null);
+  assert.equal(body.purchase?.updated_at, "2026-01-02T00:00:00.000Z");
+  assert.equal((body.payment as any).amount_in_local_currency.gross, 0.62);
+});
+
+test("repeated correction with the same derived identifier and amount is a no-op replay, not a new transaction key", () => {
+  // Simulates running the same correction script twice against the same
+  // charge -- the identifier it derives must not change between runs.
+  const run1 = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  const run2 = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
+  assert.equal(run1, run2);
 });

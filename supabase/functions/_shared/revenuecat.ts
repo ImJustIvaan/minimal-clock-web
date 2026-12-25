@@ -381,3 +381,61 @@ export function kelviqPayoutAttributes(payout: KelviqNetPayout): Record<string, 
     kelviq_currency: payout.currency,
   };
 }
+
+// --- Idempotent payment identifiers ---------------------------------------
+//
+// ROOT CAUSE of the December 2026 duplicate-transaction incident: a
+// one-off backfill/correction script invented its own payment_identifier
+// (e.g. "BACKFILL-NETPAYOUT-<user>") instead of reusing the identifier the
+// live webhook had already posted for that same charge. RevenueCat only
+// de-duplicates by exact `payment_identifier` match — a different string
+// for the same real-world charge creates a SECOND, separate transaction
+// (confirmed live) rather than updating the first one in place.
+//
+// Fix: every payment identifier is now derived deterministically from
+// Kelviq's own stable ids via the functions below — called by both the
+// live webhook AND any future backfill/correction script, so the exact
+// same charge always produces the exact same identifier no matter which
+// code path posts it or how many times it's replayed. The webhook also
+// persists the identifier it used onto the Supabase row
+// (`revenuecat_last_payment_identifier`) so a future correction script
+// can read it back and reuse it exactly, instead of guessing.
+//
+// For a RECURRING subscription, each renewal IS a genuinely new charge —
+// Kelviq's own chargeId differs per renewal, so namespacing under the
+// subscription id keeps renewals distinct while keeping a GIVEN charge's
+// identifier stable across replays/corrections of that same charge.
+export function subscriptionPaymentIdentifier(sourceSubscriptionIdentifier: string, chargeId: string): string {
+  return `${sourceSubscriptionIdentifier}:${chargeId}`;
+}
+
+// A one-time purchase has exactly one payment ever (no renewals), so its
+// identifier needs no variable suffix — it's the same key every time,
+// by construction, for a given purchase. NOTE: correcting an existing
+// one-time purchase's payment is NOT a payment-only POST — confirmed live
+// that RevenueCat silently ignores a payment-only resend against an
+// existing `external_purchase` (200 OK, but the payment is not applied).
+// Use `buildOneTimePurchaseCorrection` below, which requires resending the
+// purchase object too, to make this mistake harder to repeat.
+export function oneTimePurchasePaymentIdentifier(sourcePurchaseIdentifier: string): string {
+  return `${sourcePurchaseIdentifier}:payment`;
+}
+
+export function refundPaymentIdentifier(sourceIdentifier: string, refundId: string): string {
+  return `${sourceIdentifier}:refund:${refundId}`;
+}
+
+/** Corrects an EXISTING one-time purchase's payment (e.g. a net-payout
+ * backfill correction). Unlike `buildOneTimeReceipt`, `payment` is
+ * required (not nullable) — a payment-only POST against an existing
+ * one-time purchase is silently ignored by RevenueCat (confirmed live:
+ * 200 OK, `payment: null` in the response, price unchanged), so a
+ * correction MUST resend the full purchase object alongside the payment.
+ * `purchase.updatedAt` must be strictly later than the purchase's last
+ * `updated_at` or RevenueCat ignores the whole update. */
+export function buildOneTimePurchaseCorrection(
+  purchase: RevenueCatOneTimePurchase,
+  payment: RevenueCatPayment,
+): ExternalReceiptBody {
+  return buildOneTimeReceipt(purchase, payment);
+}

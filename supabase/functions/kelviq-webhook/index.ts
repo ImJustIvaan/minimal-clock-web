@@ -55,11 +55,14 @@ import {
   buildRefundReceipt,
   buildSubscriptionReceipt,
   kelviqPayoutAttributes,
+  oneTimePurchasePaymentIdentifier,
   postExternalReceipt,
   postSubscriberAttributes,
+  refundPaymentIdentifier,
   resolveKelviqNetPayout,
   resolveRevenueCatProductId,
   RevenueCatApiError,
+  subscriptionPaymentIdentifier,
   type KelviqNetPayout,
   type RevenueCatOneTimePurchase,
   type RevenueCatPayment,
@@ -234,18 +237,24 @@ Deno.serve(async (req) => {
       // out of payout. (Net payout of the ORIGINAL charge already
       // accounted for the fee once; this refund removes the rest.)
       const payout: KelviqNetPayout = { gross: grossRefunded, fee: 0, tax: 0, net: grossRefunded, currency };
+      const refundIdentifier = refundPaymentIdentifier(sourceSubscriptionIdentifier, refundId);
       await mirrorToRevenueCat(
         buildRefundReceipt(
           sourceSubscriptionIdentifier,
-          refundId,
+          refundIdentifier,
           new Date().toISOString(),
           payout.net,
           currency,
           isOneTime ? "external_purchase_payment" : "external_subscription_payment",
         ),
-        `refund ${refundId}`,
+        `refund ${refundIdentifier}`,
       );
-      await mirrorPayoutAttributes(userId, { ...payout, gross: -payout.gross, net: -payout.net }, `refund ${refundId}`);
+      await mirrorPayoutAttributes(userId, { ...payout, gross: -payout.gross, net: -payout.net }, `refund ${refundIdentifier}`);
+      await supabaseAdmin
+        .from("subscriptions")
+        .update({ revenuecat_last_payment_identifier: refundIdentifier })
+        .eq("user_id", userId)
+        .eq("gateway", "kelviq");
     }
     return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
@@ -259,23 +268,11 @@ Deno.serve(async (req) => {
     const now = new Date();
     const proUntilDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
     const proUntil = proUntilDate.toISOString();
-    const { error } = await supabaseAdmin.from("subscriptions").upsert({
-      user_id: userId,
-      is_pro: true,
-      gateway: "kelviq",
-      billing_mode: "manual",
-      plan,
-      pro_until: proUntil,
-      kelviq_customer_id: obj.customer?.id ?? obj.customer?.customer_id ?? null,
-      kelviq_subscription_id: null,
-      updated_at: now.toISOString(),
-    });
-    if (error) console.error("kelviq-webhook: upsert (one-time/manual) failed", error);
-
     const productId = resolveRevenueCatProductId(plan as "monthly" | "yearly", "manual", getEnv);
     const orderId: string | undefined = obj.id;
     const amount: number | undefined = obj.amount ?? obj.total;
     const currency: string | undefined = obj.currency;
+    let paymentIdentifier: string | null = null;
     if (productId && orderId) {
       const purchase: RevenueCatOneTimePurchase = {
         customerId: userId,
@@ -287,13 +284,28 @@ Deno.serve(async (req) => {
       let payment: RevenueCatPayment | null = null;
       if (amount != null && currency) {
         const payout = resolveKelviqNetPayout(amount, currency, { recurring: false, webhookObject: obj });
-        payment = { sourceSubscriptionIdentifier: orderId, paymentIdentifier: orderId, processedAt: now.toISOString(), gross: payout.net, currency };
+        paymentIdentifier = oneTimePurchasePaymentIdentifier(orderId);
+        payment = { sourceSubscriptionIdentifier: orderId, paymentIdentifier, processedAt: now.toISOString(), gross: payout.net, currency };
         await mirrorPayoutAttributes(userId, payout, `one-time order ${orderId}`);
       }
       await mirrorToRevenueCat(buildOneTimeReceipt(purchase, payment), `one-time order ${orderId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_ONETIME_* configured for plan=${plan} — skipping RevenueCat mirror`);
     }
+
+    const { error } = await supabaseAdmin.from("subscriptions").upsert({
+      user_id: userId,
+      is_pro: true,
+      gateway: "kelviq",
+      billing_mode: "manual",
+      plan,
+      pro_until: proUntil,
+      kelviq_customer_id: obj.customer?.id ?? obj.customer?.customer_id ?? null,
+      kelviq_subscription_id: null,
+      updated_at: now.toISOString(),
+      ...(paymentIdentifier ? { revenuecat_last_payment_identifier: paymentIdentifier } : {}),
+    });
+    if (error) console.error("kelviq-webhook: upsert (one-time/manual) failed", error);
 
     return new Response(JSON.stringify({ received: true }), {
       status: 200,
@@ -307,24 +319,9 @@ Deno.serve(async (req) => {
     const startDate: string | null = obj.current_period_start ?? obj.start_date ?? null;
     const plan: "monthly" | "yearly" = obj.charge_period === "YEARLY" ? "yearly" : "monthly";
     const now = new Date().toISOString();
-    // `subscription.updated` can represent "cancels at period end" (status
-    // still active, end_date set) — stay Pro until that date, same as the
-    // Polar webhook's handling of a scheduled cancellation.
-    const { error } = await supabaseAdmin.from("subscriptions").upsert({
-      user_id: userId,
-      is_pro: status !== "canceled",
-      gateway: "kelviq",
-      billing_mode: "auto",
-      plan,
-      pro_until: endDate,
-      kelviq_customer_id: obj.customer?.id ?? null,
-      kelviq_subscription_id: obj.id ?? null,
-      updated_at: now,
-    });
-    if (error) console.error("kelviq-webhook: upsert (active/updated) failed", error);
-
     const productId = resolveRevenueCatProductId(plan, "auto", getEnv);
     const subscriptionId: string | undefined = obj.id;
+    let paymentIdentifier: string | null = null;
     if (productId && subscriptionId && endDate) {
       const period: RevenueCatPeriod = {
         customerId: userId,
@@ -343,13 +340,35 @@ Deno.serve(async (req) => {
       let payment: RevenueCatPayment | null = null;
       if (type === "subscription.created" && chargeId && paymentAmount != null && currency) {
         const payout = resolveKelviqNetPayout(paymentAmount, currency, { recurring: true, webhookObject: obj });
-        payment = { sourceSubscriptionIdentifier: subscriptionId, paymentIdentifier: chargeId, processedAt: now, gross: payout.net, currency };
+        paymentIdentifier = subscriptionPaymentIdentifier(subscriptionId, chargeId);
+        payment = { sourceSubscriptionIdentifier: subscriptionId, paymentIdentifier, processedAt: now, gross: payout.net, currency };
         await mirrorPayoutAttributes(userId, payout, `${type} ${subscriptionId}`);
       }
       await mirrorToRevenueCat(buildSubscriptionReceipt(period, payment), `${type} ${subscriptionId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_* configured for plan=${plan} — skipping RevenueCat mirror`);
     }
+
+    // `subscription.updated` can represent "cancels at period end" (status
+    // still active, end_date set) — stay Pro until that date, same as the
+    // Polar webhook's handling of a scheduled cancellation.
+    const { error } = await supabaseAdmin.from("subscriptions").upsert({
+      user_id: userId,
+      is_pro: status !== "canceled",
+      gateway: "kelviq",
+      billing_mode: "auto",
+      plan,
+      pro_until: endDate,
+      kelviq_customer_id: obj.customer?.id ?? null,
+      kelviq_subscription_id: obj.id ?? null,
+      updated_at: now,
+      // Only set on subscription.created (when a payment was actually
+      // mirrored) -- leaving it out on subscription.updated/cancellation
+      // preserves whatever identifier the last real charge used, so a
+      // future correction still finds the right one to reuse.
+      ...(paymentIdentifier ? { revenuecat_last_payment_identifier: paymentIdentifier } : {}),
+    });
+    if (error) console.error("kelviq-webhook: upsert (active/updated) failed", error);
   } else if (INACTIVE_EVENTS.has(type)) {
     const now = new Date().toISOString();
     const { error } = await supabaseAdmin.from("subscriptions").upsert({
