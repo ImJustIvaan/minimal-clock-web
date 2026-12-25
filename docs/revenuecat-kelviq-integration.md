@@ -59,23 +59,48 @@ PATCH to it, was rejected with `"Extra inputs are not permitted"` naming each
 field). So **this field is set to net payout, not gross**, and the full
 breakdown is recorded separately so gross stays visible.
 
-**Where the payout number comes from:**
+**Where the payout number comes from (as of the December 2026 fix below):**
 
-1. **Preferred, not yet wired up**: Kelviq's `GET /transaction/{id}/` API
-   returns an authoritative `netPayout` field (confirmed reachable with the
-   existing `KELVIQ_API_KEY` secret). It requires a `transaction_id`, which
-   only Kelviq's `invoice.paid` webhook event carries — this app does not
-   currently subscribe to or store that event or any transaction id. Wiring
-   this up (handle `invoice.paid`, persist `transaction_id` on the
-   `subscriptions` row, call the transaction API, prefer its `netPayout`)
-   is a **documented follow-up, not implemented**.
-2. **What's actually used today**: `resolveKelviqNetPayout()` in
-   `_shared/revenuecat.ts` first checks the webhook payload itself for a
-   `net_payout` or `payout_amount` field (defensive — Kelviq doesn't
-   currently send one for the event types this app handles, but this future-proofs
-   against it adding one), then falls back to `computeKelviqNetPayout()`,
-   which **estimates** the payout from Kelviq's published fee schedule
-   (fetched December 2026):
+**Authoritative only — the fee-schedule estimate is no longer used live.**
+`subscription.created`/`subscription.updated` and the one-time order events
+now grant entitlement only (purchase/period, no payment). The ONLY place a
+RevenueCat payment is ever posted is the `invoice.paid` webhook handler in
+`kelviq-webhook/index.ts`:
+
+1. Kelviq fires `invoice.paid` once per paid invoice (initial charge AND
+   every renewal), carrying a `transaction_id` on `data.object` (`null` for
+   unpaid/zero-total invoices).
+2. The handler calls `fetchKelviqTransaction()` →
+   `GET /api/v1/transaction/{transactionId}/` (confirmed path: singular
+   "transaction", trailing slash) with the `KELVIQ_API_KEY` secret, which
+   returns the authoritative `netPayout`, `morFee`, `collectedTax`,
+   `amountTotal`, `currency`, and `status` ("success"|"failure"|"pending").
+3. Only if `status === "success"` is a RevenueCat payment posted, using
+   `kelviqTransactionToPayout()`'s 1:1 mapping of those fields. If the
+   transaction isn't fetchable yet, or isn't `"success"`, the handler logs
+   and returns WITHOUT posting anything — entitlement was already granted,
+   so the user keeps access either way; the payment mirror is simply
+   deferred until a real `invoice.paid` redelivery or manual Kelviq
+   dashboard resend.
+4. The `transaction_id` is persisted on the `subscriptions` row
+   (`kelviq_transaction_id` column) for traceability/manual reconciliation.
+
+`computeKelviqNetPayout()`/`resolveKelviqNetPayout()` (the old fee-schedule
+estimate, documented below for history) are **kept in the source only for
+existing test coverage** — `kelviq-webhook` never calls them anymore. Writing
+an estimate to RevenueCat as if it were authoritative is what caused the
+December 2026 duplicate-transaction incident (see "Backfill result" below):
+RevenueCat payments are effectively append-only (confirmed live — reposting
+the same `payment_identifier` to change an amount is silently ignored, and a
+new identifier creates a second, visible duplicate transaction instead of
+correcting the first), so a wrong amount posted once could never be fixed in
+place short of deleting and recreating the whole subscriber.
+
+<details>
+<summary>Old fee-schedule estimate (historical, not called live)</summary>
+
+`computeKelviqNetPayout()` estimated the payout from Kelviq's published fee
+schedule (fetched December 2026):
    - `docs.kelviq.com/getstarted/fees`: 2.9% + $0.40 per successful
      transaction up to $5,000 lifetime cumulative volume, then 3.5% + $0.40
      after; +0.7% additional on recurring (subscription) charges; +1.5%
@@ -91,12 +116,8 @@ breakdown is recorded separately so gross stays visible.
    KELVIQ_FIXED_FEE_USD = 0.4                 // only applied for USD charges
    KELVIQ_ASSUMED_TAX = 0                      // Kelviq's webhook payloads carry no tax field
    ```
-   Each assumption is documented at its definition in the source — change
-   these if better data (real cumulative volume, card origin, or tax)
-   becomes available. The estimate is deliberately conservative (assumes the
-   higher post-threshold fee rate and no international surcharge), so it
-   tends to **slightly overstate** net payout for non-US cardholders and
-   slightly **understate** it once/if tax is actually being collected.
+
+</details>
 
 **Worked examples** (USD, recurring unless noted):
 
@@ -215,13 +236,16 @@ create a duplicate purchase or touch the existing entitlement/period.
   (`payment.refunded`, `subscription.refunded`, `order.refunded`) was not
   confirmed against a real Kelviq webhook delivery. The function logs
   clearly if a refund-shaped event doesn't carry the fields it expects.
-- **Net payout is an estimate, not Kelviq's authoritative figure.** See
-  "Net payout vs. gross" above — the documented follow-up is to handle
-  `invoice.paid`, persist `transaction_id`, and call Kelviq's
-  `GET /transaction/{id}/` for the real `netPayout`.
-- **No tax is currently assumed** (`KELVIQ_ASSUMED_TAX = 0`) — if Kelviq is
-  actually collecting/remitting tax on these charges, net payout is
-  currently overstated by that amount.
+- **Net payout is now authoritative** (see "Net payout vs. gross" above) —
+  `invoice.paid` + `GET /transaction/{id}/` is the only source a RevenueCat
+  payment is ever built from. The one remaining ordering edge case: if
+  `invoice.paid` is somehow delivered BEFORE `subscription.created`/the
+  order event for the same charge, the one-time-purchase path can't resolve
+  a RevenueCat product id (no Supabase row yet to read the plan from) and
+  logs + skips rather than guessing; the subscription path doesn't have
+  this problem (a payment-only post needs no product id). Not expected in
+  practice since Kelviq creates/charges the invoice before notifying of the
+  subscription, but not proven impossible either.
 - **Beta API** — RevenueCat's own docs flag both the External Purchases API
   and External Checkouts as beta; endpoint/schema details may change.
 

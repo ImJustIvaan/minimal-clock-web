@@ -111,6 +111,23 @@ export function buildSubscriptionReceipt(period: RevenueCatPeriod, payment: Reve
   };
 }
 
+/** Reports a payment for a subscription WITHOUT resending its purchase
+ * object — used when a charge's authoritative payout arrives later than
+ * the purchase/period itself (e.g. Kelviq's `invoice.paid` event, which
+ * can arrive after `subscription.created` already posted the period with
+ * no payment). Confirmed live: a purchase-less payment post applies
+ * cleanly as long as it's the FIRST post for that payment_identifier and
+ * a purchase for the same source_subscription_identifier already exists
+ * in RevenueCat — posting this before the purchase exists, or re-posting
+ * the same identifier a second time, is a no-op (see the file-level note
+ * on immutable payments above `buildOneTimePurchaseCorrection`). */
+export function buildSubscriptionPaymentOnly(payment: RevenueCatPayment): ExternalReceiptBody {
+  return {
+    purchase: null,
+    payment: paymentObject(payment, "external_subscription_payment"),
+  };
+}
+
 /** A one-time (non-recurring) purchase. CONFIRMED against a live API
  * response (December 2026): `external_purchase` is NOT period-shaped like
  * `external_subscription` — RevenueCat rejects
@@ -305,10 +322,17 @@ function round2(n: number): number {
 }
 
 /** Estimates Kelviq's net payout for a charge from its published fee
- * schedule. See the file-level comment above for the assumptions this
- * bakes in — prefer a real `netPayout` from Kelviq's transaction API or a
- * `net_payout`/`payout_amount` field on the webhook payload when either is
- * available (see `resolveKelviqNetPayout`). */
+ * schedule. KEPT FOR REFERENCE/TESTING ONLY — as of the December 2026
+ * incident fix below, this is NO LONGER CALLED from the live webhook path
+ * at all (hard-gated out, not just preferred-against). See
+ * `resolveKelviqNetPayout`'s doc comment and docs/revenuecat-kelviq-integration.md
+ * for why: an estimate written to RevenueCat as if it were authoritative
+ * is exactly what caused that incident (wrong amounts baked into
+ * "historical" transactions that can never be corrected in place — see
+ * `buildOneTimePurchaseCorrection` below on why RevenueCat payments are
+ * effectively append-only). Authoritative payout now comes ONLY from
+ * Kelviq's `GET /transaction/{id}/` via `fetchKelviqTransaction`, fed by
+ * the `invoice.paid` webhook event (see kelviq-webhook/index.ts). */
 export function computeKelviqNetPayout(
   gross: number,
   currency: string,
@@ -325,9 +349,15 @@ export function computeKelviqNetPayout(
   return { gross, fee, tax, net, currency };
 }
 
-/** Prefers a real payout figure from the webhook payload itself
- * (`net_payout` / `payout_amount`, checked defensively in case Kelviq adds
- * one — not currently documented) over the fee-schedule estimate. */
+/** NOT CALLED from the live webhook path anymore (see the note on
+ * `computeKelviqNetPayout` above) — kept only so existing tests of the
+ * "prefer a real field over the estimate" logic still compile/run as
+ * documentation of the fallback shape. If Kelviq ever adds a
+ * `net_payout`/`payout_amount` field directly to a webhook payload, this
+ * is still the right place to read it from; the live gate is that
+ * `kelviq-webhook` simply never reaches the `computeKelviqNetPayout`
+ * branch anymore (it defers payment mirroring to `invoice.paid` +
+ * `fetchKelviqTransaction` instead whenever neither is present). */
 export function resolveKelviqNetPayout(
   gross: number,
   currency: string,
@@ -338,6 +368,72 @@ export function resolveKelviqNetPayout(
     return { gross, fee: round2(gross - real), tax: 0, net: round2(real), currency };
   }
   return computeKelviqNetPayout(gross, currency, opts);
+}
+
+// --- Authoritative payout via Kelviq's Transaction API --------------------
+//
+// Confirmed against Kelviq's live API docs (docs.kelviq.com/api-reference,
+// December 2026): `GET /api/v1/transaction/{transactionId}/` (note:
+// singular "transaction", trailing slash), authenticated with a Server API
+// Key (`Authorization: Bearer <KELVIQ_API_KEY>`), returns the authoritative
+// `netPayout`, `morFee`, `collectedTax`, `amountTotal`, `currency`, and
+// `status` ("success" | "failure" | "pending") for a given transaction.
+// `transactionId` is Kelviq's own `invoice.paid` webhook field
+// `transaction_id` — confirmed present on that event's `data.object`
+// (`null` for unpaid/zero-total invoices).
+export interface KelviqTransaction {
+  netPayout: number;
+  morFee: number;
+  collectedTax: number;
+  amountTotal: number;
+  currency: string;
+  status: "success" | "failure" | "pending";
+}
+
+export class KelviqApiError extends Error {
+  status: number;
+  body: string;
+  constructor(status: number, body: string) {
+    super(`Kelviq API error ${status}: ${body}`);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** Fetches the authoritative fee/payout breakdown for one transaction.
+ * Throws KelviqApiError on a non-2xx response (e.g. 404 if the id is
+ * wrong, 401 if the key is missing/invalid) — callers should treat that
+ * as "no authoritative payout available yet" and defer, never fall back
+ * to the fee-schedule estimate. */
+export async function fetchKelviqTransaction(
+  apiKey: string,
+  transactionId: string,
+  baseUrl: string,
+): Promise<KelviqTransaction> {
+  const res = await fetch(`${baseUrl}/api/v1/transaction/${encodeURIComponent(transactionId)}/`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new KelviqApiError(res.status, text);
+  }
+  const json = await res.json();
+  return {
+    netPayout: json.netPayout,
+    morFee: json.morFee,
+    collectedTax: json.collectedTax,
+    amountTotal: json.amountTotal,
+    currency: json.currency,
+    status: json.status,
+  };
+}
+
+/** Converts an authoritative Kelviq transaction into the same breakdown
+ * shape used for subscriber attributes and RevenueCat's payment amount —
+ * this is the ONLY source `kelviq-webhook` uses to build a `KelviqNetPayout`
+ * for an actual RevenueCat post (see note on `computeKelviqNetPayout`). */
+export function kelviqTransactionToPayout(tx: KelviqTransaction): KelviqNetPayout {
+  return { gross: tx.amountTotal, fee: tx.morFee, tax: tx.collectedTax, net: tx.netPayout, currency: tx.currency };
 }
 
 /** RevenueCat's standard (non-beta, generally available) Subscriber

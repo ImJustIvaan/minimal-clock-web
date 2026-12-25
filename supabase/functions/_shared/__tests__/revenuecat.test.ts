@@ -17,9 +17,13 @@ import {
   buildOneTimePurchaseCorrection,
   buildOneTimeReceipt,
   buildRefundReceipt,
+  buildSubscriptionPaymentOnly,
   buildSubscriptionReceipt,
   computeKelviqNetPayout,
+  fetchKelviqTransaction,
   kelviqPayoutAttributes,
+  kelviqTransactionToPayout,
+  KelviqApiError,
   oneTimePurchasePaymentIdentifier,
   refundPaymentIdentifier,
   resolveKelviqNetPayout,
@@ -256,4 +260,78 @@ test("repeated correction with the same derived identifier and amount is a no-op
   const run1 = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
   const run2 = subscriptionPaymentIdentifier("kelviq-sub-abc", "charge-1");
   assert.equal(run1, run2);
+});
+
+// --- Authoritative payout via invoice.paid + Kelviq's Transaction API ----
+//
+// Regression coverage for: "fix future logic to use authoritative payout,
+// not the fee estimate" -- subscription.created/order events now grant
+// entitlement only; invoice.paid is the only path that ever posts a
+// RevenueCat payment, and only once Kelviq's own transaction confirms
+// status "success".
+
+test("buildSubscriptionPaymentOnly: posts a payment with no purchase object (purchase already exists from subscription.created)", () => {
+  const body = buildSubscriptionPaymentOnly(samplePayment);
+  assert.equal(body.purchase, null);
+  assert.equal(body.payment?.object, "external_subscription_payment");
+  assert.equal(body.payment?.payment_identifier, "kelviq-charge-xyz");
+});
+
+test("kelviqTransactionToPayout: maps Kelviq's Transaction API fields 1:1 onto KelviqNetPayout", () => {
+  const payout = kelviqTransactionToPayout({
+    netPayout: 0.23,
+    morFee: 0.93,
+    collectedTax: 0,
+    amountTotal: 1.16,
+    currency: "USD",
+    status: "success",
+  });
+  assert.deepEqual(payout, { gross: 1.16, fee: 0.93, tax: 0, net: 0.23, currency: "USD" });
+});
+
+test("fetchKelviqTransaction: calls GET /api/v1/transaction/{id}/ with a bearer token and returns the parsed fields", async () => {
+  const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: any) => {
+    calls.push({ url: String(url), headers: init?.headers ?? {} });
+    return new Response(
+      JSON.stringify({ netPayout: 96, morFee: 4, collectedTax: 0, amountTotal: 100, currency: "USD", status: "success" }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  try {
+    const tx = await fetchKelviqTransaction("test-key", "txn-123", "https://api.kelviq.com");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://api.kelviq.com/api/v1/transaction/txn-123/");
+    assert.equal(calls[0].headers.Authorization, "Bearer test-key");
+    assert.equal(tx.netPayout, 96);
+    assert.equal(tx.status, "success");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fetchKelviqTransaction: throws KelviqApiError on a non-2xx response instead of returning fabricated data", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("not found", { status: 404 })) as typeof fetch;
+  try {
+    await assert.rejects(() => fetchKelviqTransaction("test-key", "missing-txn", "https://api.kelviq.com"), KelviqApiError);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("subscriptionPaymentIdentifier derived from a transaction_id is stable across a redelivered invoice.paid webhook (replay)", () => {
+  // invoice.paid can be redelivered by Kelviq (retries, dashboard resend).
+  // The identifier must be identical on every delivery of the SAME
+  // transaction_id so RevenueCat never sees it as a new payment.
+  const first = subscriptionPaymentIdentifier("kelviq-sub-abc", "txn-123");
+  const redelivered = subscriptionPaymentIdentifier("kelviq-sub-abc", "txn-123");
+  assert.equal(first, redelivered);
+});
+
+test("subscriptionPaymentIdentifier: a renewal invoice.paid (new transaction_id) never collides with the initial charge's identifier", () => {
+  const initialCharge = subscriptionPaymentIdentifier("kelviq-sub-abc", "txn-initial");
+  const renewalCharge = subscriptionPaymentIdentifier("kelviq-sub-abc", "txn-renewal");
+  assert.notEqual(initialCharge, renewalCharge);
 });

@@ -51,15 +51,19 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import {
+  buildOneTimePurchaseCorrection,
   buildOneTimeReceipt,
   buildRefundReceipt,
+  buildSubscriptionPaymentOnly,
   buildSubscriptionReceipt,
+  fetchKelviqTransaction,
   kelviqPayoutAttributes,
+  kelviqTransactionToPayout,
+  KelviqApiError,
   oneTimePurchasePaymentIdentifier,
   postExternalReceipt,
   postSubscriberAttributes,
   refundPaymentIdentifier,
-  resolveKelviqNetPayout,
   resolveRevenueCatProductId,
   RevenueCatApiError,
   subscriptionPaymentIdentifier,
@@ -88,7 +92,16 @@ const ONE_TIME_EVENTS = new Set(["order.created", "order.completed", "checkout.c
 // written; log a 'kelviq-webhook: unhandled refund-shaped event' message
 // will show the real name on first delivery if this guess is wrong).
 const REFUND_EVENTS = new Set(["payment.refunded", "subscription.refunded", "order.refunded"]);
+// Fires once per paid invoice (initial charge AND every renewal) with the
+// authoritative `transaction_id` -- the ONLY source of a real payout amount
+// used to post a RevenueCat payment. See the file-level note above
+// buildOneTimePurchaseCorrection in _shared/revenuecat.ts for why the old
+// fee-schedule estimate is no longer used at all: subscription.created and
+// the one-time order events below now grant entitlement only and defer
+// payment mirroring to this event.
+const INVOICE_PAID_EVENTS = new Set(["invoice.paid"]);
 const PLAN_DURATION_DAYS: Record<string, number> = { monthly: 30, yearly: 365 };
+const KELVIQ_API_BASE_URL = Deno.env.get("KELVIQ_API_BASE_URL") ?? "https://api.kelviq.com";
 
 async function hmacHex(secret: string, message: string): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -208,8 +221,9 @@ Deno.serve(async (req) => {
 
   // metadata.user_id is the most reliable way to find our user (it's what we
   // set it to at checkout creation) — fall back to Kelviq's own customer_id
-  // field, which for recurring subscriptions is also our user id.
-  const userId: string | undefined = obj.metadata?.user_id ?? obj.customer?.customer_id;
+  // field, which for recurring subscriptions is also our user id. invoice.paid
+  // carries customer_id directly on data.object (not nested under `customer`).
+  const userId: string | undefined = obj.metadata?.user_id ?? obj.customer?.customer_id ?? obj.customer_id;
 
   if (!userId) {
     console.error(`kelviq-webhook: no user id on ${type} payload`, JSON.stringify(obj));
@@ -270,10 +284,13 @@ Deno.serve(async (req) => {
     const proUntil = proUntilDate.toISOString();
     const productId = resolveRevenueCatProductId(plan as "monthly" | "yearly", "manual", getEnv);
     const orderId: string | undefined = obj.id;
-    const amount: number | undefined = obj.amount ?? obj.total;
-    const currency: string | undefined = obj.currency;
-    let paymentIdentifier: string | null = null;
     if (productId && orderId) {
+      // Entitlement only -- no payment. The matching invoice.paid event
+      // (same order_id) carries the authoritative netPayout and is what
+      // actually mirrors a payment to RevenueCat; see INVOICE_PAID_EVENTS
+      // below. A payment-only resend against an existing one-time purchase
+      // is silently ignored by RevenueCat (confirmed live), so posting an
+      // estimate here now would be both wrong AND unfixable in place later.
       const purchase: RevenueCatOneTimePurchase = {
         customerId: userId,
         sourcePurchaseIdentifier: orderId,
@@ -281,14 +298,7 @@ Deno.serve(async (req) => {
         status: "owned",
         updatedAt: now.toISOString(),
       };
-      let payment: RevenueCatPayment | null = null;
-      if (amount != null && currency) {
-        const payout = resolveKelviqNetPayout(amount, currency, { recurring: false, webhookObject: obj });
-        paymentIdentifier = oneTimePurchasePaymentIdentifier(orderId);
-        payment = { sourceSubscriptionIdentifier: orderId, paymentIdentifier, processedAt: now.toISOString(), gross: payout.net, currency };
-        await mirrorPayoutAttributes(userId, payout, `one-time order ${orderId}`);
-      }
-      await mirrorToRevenueCat(buildOneTimeReceipt(purchase, payment), `one-time order ${orderId}`);
+      await mirrorToRevenueCat(buildOneTimeReceipt(purchase, null), `one-time order ${orderId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_ONETIME_* configured for plan=${plan} — skipping RevenueCat mirror`);
     }
@@ -303,7 +313,6 @@ Deno.serve(async (req) => {
       kelviq_customer_id: obj.customer?.id ?? obj.customer?.customer_id ?? null,
       kelviq_subscription_id: null,
       updated_at: now.toISOString(),
-      ...(paymentIdentifier ? { revenuecat_last_payment_identifier: paymentIdentifier } : {}),
     });
     if (error) console.error("kelviq-webhook: upsert (one-time/manual) failed", error);
 
@@ -321,8 +330,11 @@ Deno.serve(async (req) => {
     const now = new Date().toISOString();
     const productId = resolveRevenueCatProductId(plan, "auto", getEnv);
     const subscriptionId: string | undefined = obj.id;
-    let paymentIdentifier: string | null = null;
     if (productId && subscriptionId && endDate) {
+      // Entitlement/period only -- no payment here. The matching
+      // invoice.paid event (same subscription_id) carries the
+      // authoritative netPayout for the charge that created/renewed this
+      // period; see INVOICE_PAID_EVENTS below.
       const period: RevenueCatPeriod = {
         customerId: userId,
         sourceSubscriptionIdentifier: subscriptionId,
@@ -334,17 +346,7 @@ Deno.serve(async (req) => {
         autoRenewalStatus: status === "canceled" ? "will_not_renew" : "will_renew",
         updatedAt: now,
       };
-      const paymentAmount: number | undefined = obj.amount ?? obj.price;
-      const currency: string | undefined = obj.currency;
-      const chargeId: string | undefined = obj.latest_charge_id ?? obj.payment_id;
-      let payment: RevenueCatPayment | null = null;
-      if (type === "subscription.created" && chargeId && paymentAmount != null && currency) {
-        const payout = resolveKelviqNetPayout(paymentAmount, currency, { recurring: true, webhookObject: obj });
-        paymentIdentifier = subscriptionPaymentIdentifier(subscriptionId, chargeId);
-        payment = { sourceSubscriptionIdentifier: subscriptionId, paymentIdentifier, processedAt: now, gross: payout.net, currency };
-        await mirrorPayoutAttributes(userId, payout, `${type} ${subscriptionId}`);
-      }
-      await mirrorToRevenueCat(buildSubscriptionReceipt(period, payment), `${type} ${subscriptionId}`);
+      await mirrorToRevenueCat(buildSubscriptionReceipt(period, null), `${type} ${subscriptionId}`);
     } else if (!productId) {
       console.error(`kelviq-webhook: no REVENUECAT_PRODUCT_ID_* configured for plan=${plan} — skipping RevenueCat mirror`);
     }
@@ -362,11 +364,6 @@ Deno.serve(async (req) => {
       kelviq_customer_id: obj.customer?.id ?? null,
       kelviq_subscription_id: obj.id ?? null,
       updated_at: now,
-      // Only set on subscription.created (when a payment was actually
-      // mirrored) -- leaving it out on subscription.updated/cancellation
-      // preserves whatever identifier the last real charge used, so a
-      // future correction still finds the right one to reuse.
-      ...(paymentIdentifier ? { revenuecat_last_payment_identifier: paymentIdentifier } : {}),
     });
     if (error) console.error("kelviq-webhook: upsert (active/updated) failed", error);
   } else if (INACTIVE_EVENTS.has(type)) {
@@ -399,8 +396,124 @@ Deno.serve(async (req) => {
       };
       await mirrorToRevenueCat(buildSubscriptionReceipt(period, null), `cancellation ${subscriptionId}`);
     }
+  } else if (INVOICE_PAID_EVENTS.has(type)) {
+    // The ONLY place a RevenueCat payment is ever posted now. See the
+    // comment above INVOICE_PAID_EVENTS and the note above
+    // computeKelviqNetPayout in _shared/revenuecat.ts for why: the old
+    // fee-schedule estimate is gone from the live path entirely, not just
+    // de-prioritized. If Kelviq's transaction isn't fetchable or isn't
+    // `status: "success"` yet, this logs and returns WITHOUT posting
+    // anything -- entitlement was already granted by subscription.created
+    // / the one-time order event, so the user keeps access either way;
+    // only the payment mirror (and the subscriber-attribute breakdown) is
+    // deferred, pending a real invoice.paid redelivery or a manual Kelviq
+    // dashboard resend.
+    const transactionId: string | undefined = obj.transaction_id;
+    const subscriptionId: string | undefined = obj.subscription_id ?? null;
+    const orderId: string | undefined = obj.order_id ?? null;
+    const paidAt: string | undefined = obj.paid_at;
+
+    if (!transactionId) {
+      // Unpaid or zero-total invoice -- transaction_id is null for these
+      // per Kelviq's docs. Nothing to reconcile.
+      return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+
+    const kelviqApiKey = Deno.env.get("KELVIQ_API_KEY");
+    if (!kelviqApiKey) {
+      console.error(`kelviq-webhook: invoice.paid ${transactionId} received but KELVIQ_API_KEY is not configured — cannot fetch authoritative payout, skipping`);
+      return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+
+    let payout: KelviqNetPayout;
+    try {
+      const tx = await fetchKelviqTransaction(kelviqApiKey, transactionId, KELVIQ_API_BASE_URL);
+      if (tx.status !== "success") {
+        console.error(`kelviq-webhook: invoice.paid transaction ${transactionId} has status=${tx.status}, not "success" — deferring, no payout mirrored yet`);
+        await supabaseAdmin.from("subscriptions").update({ kelviq_transaction_id: transactionId }).eq("user_id", userId).eq("gateway", "kelviq");
+        return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      payout = kelviqTransactionToPayout(tx);
+    } catch (err) {
+      if (err instanceof KelviqApiError) {
+        console.error(`kelviq-webhook: fetchKelviqTransaction(${transactionId}) failed`, err.status, err.body);
+      } else {
+        console.error(`kelviq-webhook: fetchKelviqTransaction(${transactionId}) threw`, err);
+      }
+      // No authoritative payout available -- do NOT fall back to an
+      // estimate. Persist the transaction_id so this is easy to find and
+      // manually reconcile/retry later.
+      await supabaseAdmin.from("subscriptions").update({ kelviq_transaction_id: transactionId }).eq("user_id", userId).eq("gateway", "kelviq");
+      return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+
+    await mirrorPayoutAttributes(userId, payout, `invoice.paid ${transactionId}`);
+
+    let paymentIdentifier: string;
+    if (subscriptionId) {
+      // Renewals/initial charge alike: each paid invoice has its own
+      // transaction_id, so each gets its own identifier under the
+      // subscription's namespace -- renewals never collide with the
+      // initial charge or with each other.
+      paymentIdentifier = subscriptionPaymentIdentifier(subscriptionId, transactionId);
+      const payment: RevenueCatPayment = {
+        sourceSubscriptionIdentifier: subscriptionId,
+        paymentIdentifier,
+        processedAt: paidAt ?? new Date().toISOString(),
+        gross: payout.net,
+        currency: payout.currency,
+      };
+      await mirrorToRevenueCat(buildSubscriptionPaymentOnly(payment), `invoice.paid ${transactionId} (subscription ${subscriptionId})`);
+    } else if (orderId) {
+      // One-time purchase: RevenueCat silently ignores a payment-only
+      // resend against an existing external_purchase, so this MUST
+      // resend the full purchase object too (buildOneTimePurchaseCorrection
+      // enforces that at the type level). Look up the plan from the
+      // Supabase row the order event already wrote, to resolve the
+      // product id.
+      const { data: row } = await supabaseAdmin
+        .from("subscriptions")
+        .select("plan")
+        .eq("user_id", userId)
+        .eq("gateway", "kelviq")
+        .eq("billing_mode", "manual")
+        .maybeSingle();
+      const plan = (row?.plan === "yearly" ? "yearly" : "monthly") as "monthly" | "yearly";
+      const productId = resolveRevenueCatProductId(plan, "manual", getEnv);
+      if (!productId) {
+        console.error(`kelviq-webhook: invoice.paid ${transactionId} for order ${orderId} but no REVENUECAT_PRODUCT_ID_ONETIME_* configured for plan=${plan} — skipping`);
+        await supabaseAdmin.from("subscriptions").update({ kelviq_transaction_id: transactionId }).eq("user_id", userId).eq("gateway", "kelviq");
+        return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      paymentIdentifier = oneTimePurchasePaymentIdentifier(orderId);
+      const purchase: RevenueCatOneTimePurchase = {
+        customerId: userId,
+        sourcePurchaseIdentifier: orderId,
+        sourceProductIdentifier: productId,
+        status: "owned",
+        updatedAt: paidAt ?? new Date().toISOString(),
+      };
+      const payment: RevenueCatPayment = {
+        sourceSubscriptionIdentifier: orderId,
+        paymentIdentifier,
+        processedAt: paidAt ?? new Date().toISOString(),
+        gross: payout.net,
+        currency: payout.currency,
+      };
+      await mirrorToRevenueCat(buildOneTimePurchaseCorrection(purchase, payment), `invoice.paid ${transactionId} (order ${orderId})`);
+    } else {
+      console.error(`kelviq-webhook: invoice.paid ${transactionId} has neither subscription_id nor order_id — cannot determine which purchase to attach the payment to`, JSON.stringify(obj));
+      await supabaseAdmin.from("subscriptions").update({ kelviq_transaction_id: transactionId }).eq("user_id", userId).eq("gateway", "kelviq");
+      return new Response(JSON.stringify({ received: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+
+    await supabaseAdmin
+      .from("subscriptions")
+      .update({ kelviq_transaction_id: transactionId, revenuecat_last_payment_identifier: paymentIdentifier })
+      .eq("user_id", userId)
+      .eq("gateway", "kelviq");
   }
-  // Other event types (checkout.completed, customer.*, invoice.*, etc.) are
+  // Other event types (checkout.completed, customer.*, etc.) are
   // ignored for now — subscription.* events are enough to drive is_pro.
 
   return new Response(JSON.stringify({ received: true }), {
