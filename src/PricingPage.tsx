@@ -6,7 +6,14 @@ import { useAuth } from './lib/useAuth';
 import AuthModal from './components/AuthModal';
 import { CardIcon, UpiIcon, CashAppPayIcon, AmazonPayIcon, PaymentBadge } from './components/PaymentIcons';
 import { detectGeo, fetchUsdExchangeRate, formatCurrency, isIndia, roundForDisplay, type GeoInfo } from './lib/currency';
-import { computePolarGrossPrice } from './lib/polarPricing';
+import {
+  POLAR_PRICE_INR_MONTHLY,
+  POLAR_PRICE_INR_YEARLY,
+  POLAR_PRICE_USD_MONTHLY,
+  POLAR_PRICE_USD_YEARLY,
+  POLAR_TRIAL_MONTHLY_DAYS,
+  POLAR_TRIAL_YEARLY_DAYS,
+} from './lib/polarPricing';
 
 function triggerWelcomeConfetti() {
   const duration = 3000;
@@ -62,34 +69,26 @@ const PRICING = {
 const UPI_MANDATE_MAX_INR = 15000;
 
 // Resumed Polar integration (Card, and — for US customers — Cash App Pay /
-// Amazon Pay; see src/lib/polarPricing.ts for the fee math and its
-// documented limitation: Polar's exact fee tier for this org could not be
-// confirmed, since the Polar MCP connector requires an OAuth flow this
-// session cannot start). Offered only outside India: Polar's Cash App Pay
-// and Amazon Pay support is USD-only, US-based (confirmed against Polar's
-// own docs, December 2026) and this app's India pricing/flow stays on
-// Kelviq, unchanged.
-const POLAR_MONTHLY_PRICE = computePolarGrossPrice(PRICING.US.monthly);
-const POLAR_YEARLY_PRICE = computePolarGrossPrice(PRICING.US.yearly);
-
-// *** DISABLED — DO NOT FLIP WITHOUT RESOLVING THIS FIRST ***
-// The deployed polar-checkout function's own doc comment (read via the
-// Supabase MCP get_edge_function call, not changed by this commit) says
-// POLAR_PRODUCT_ID_MONTHLY/YEARLY are "the Product ID for the ₹499/month
-// price" / "₹3,599/year price" — i.e. INR, not USD, and not $3.99/$14.99.
-// That means clicking this button today would send the customer to a
-// Polar checkout charging a DIFFERENT amount (and currency) than what's
-// computed/shown above — exactly the "show one price, charge another"
-// failure this flag exists to prevent. There is no Polar dashboard/API
-// access in this session to confirm whether that product has since been
-// repriced to USD. Flip this to true only after either (a) confirming in
-// the Polar dashboard that POLAR_PRODUCT_ID_MONTHLY/YEARLY are now priced
-// in USD at amounts consistent with POLAR_MONTHLY_PRICE/POLAR_YEARLY_PRICE
-// above (adjusting the constants here to match if not), or (b) creating
-// new USD-priced Polar products and pointing the polar-checkout function's
-// env vars at them — both are live-billing changes the user needs to
-// authorise/perform themselves.
-const POLAR_ROUTE_ENABLED = false;
+// Amazon Pay). Prices/trials below are the actual values configured on the
+// live Polar products per the user's own Polar dashboard (December 2026):
+// Pro Monthly = Rs199/USD4.49 with a 1-week trial; Pro Annually =
+// Rs1,249/USD14.99 with a 2-week trial. Offered only outside India in the
+// USD form (India keeps its own Rs199/Rs1,249 Polar price, shown alongside
+// the base Kelviq route, not instead of it): Cash App Pay/Amazon Pay are
+// USD-only, US-based (confirmed against Polar's own docs, December 2026).
+//
+// *** PRODUCT-ID VERIFICATION — READ BEFORE TRUSTING THIS ENABLES CORRECTLY ***
+// Enabling this route sends the customer to whatever Polar checkout
+// POLAR_PRODUCT_ID_MONTHLY/YEARLY (env vars read by the polar-checkout
+// function) currently point at. This session could not verify those env
+// vars actually point at the Pro Monthly/Pro Annually products described
+// above (vs. the separate UPI products, or the old Rs499/Rs3,599 products
+// an earlier doc comment referenced) — there is no Polar dashboard/API
+// access available (the Polar MCP connector needs an OAuth flow this
+// session can't start), and Supabase secret VALUES are never readable, only
+// settable. The user has explicitly authorised enabling this route despite
+// that; see the final report for exactly what remains unverified.
+const POLAR_ROUTE_ENABLED = true;
 
 export default function PricingPage() {
   const [isDarkMode] = useState(() => {
@@ -222,6 +221,15 @@ export default function PricingPage() {
     if (!showConvertedPrice || usdRate == null) return null;
     return formatCurrency(roundForDisplay(usdAmount * usdRate, geo.currency), geo.currency);
   }
+
+  // Polar route's own price/trial for the current region + plan.
+  const polarPrice = inIndia
+    ? (billing === 'monthly' ? POLAR_PRICE_INR_MONTHLY : POLAR_PRICE_INR_YEARLY)
+    : (billing === 'monthly' ? POLAR_PRICE_USD_MONTHLY : POLAR_PRICE_USD_YEARLY);
+  const polarCurrencySymbol = inIndia ? '₹' : '$';
+  const polarConverted = !inIndia ? convertedPriceLabel(polarPrice) : null;
+  const polarTrialDays = billing === 'monthly' ? POLAR_TRIAL_MONTHLY_DAYS : POLAR_TRIAL_YEARLY_DAYS;
+  const polarTrialLabel = polarTrialDays === 7 ? '1-week' : polarTrialDays === 14 ? '2-week' : `${polarTrialDays}-day`;
 
   // `planOverride`/`methodOverride` let the manual-billing renew buttons
   // start a specific plan's checkout directly, regardless of the toggles
@@ -547,23 +555,26 @@ export default function PricingPage() {
               </button>
             </div>
 
-            {!inIndia && POLAR_ROUTE_ENABLED && (
+            {POLAR_ROUTE_ENABLED && (
               <button
                 onClick={() => startPolarCheckout(billing)}
                 disabled={checkoutLoading !== null || polarLoading}
                 className={`mt-4 w-full text-left p-5 rounded-2xl border-2 transition-colors disabled:opacity-50 cursor-pointer ${isDarkMode ? 'border-zinc-700 hover:border-zinc-50' : 'border-zinc-200 hover:border-zinc-900'}`}
               >
                 <div className="font-semibold mb-1 flex items-center gap-2 flex-wrap">
-                  <CardIcon /><CashAppPayIcon /><AmazonPayIcon />
-                  <span>Card, Cash App Pay, or Amazon Pay (via Polar)</span>
+                  <CardIcon />
+                  {!inIndia && (<><CashAppPayIcon /><AmazonPayIcon /></>)}
+                  <span>{inIndia ? 'Card (via Polar)' : 'Card, Cash App Pay, or Amazon Pay (via Polar)'}</span>
                 </div>
                 <p className={`text-xs leading-relaxed ${muted}`}>
                   {polarLoading ? 'Starting…' : (
                     <>
-                      ${billing === 'monthly' ? POLAR_MONTHLY_PRICE.toFixed(2) : POLAR_YEARLY_PRICE.toFixed(2)} / {billing === 'monthly' ? 'month' : 'year'}{' '}
-                      — priced higher than the Card/UPI route above to cover Polar's processing fees
-                      (estimated; see Pricing FAQ below). Cash App Pay and Amazon Pay show automatically
-                      for US customers paying in USD.
+                      {polarCurrencySymbol}{polarPrice.toLocaleString(inIndia ? 'en-IN' : 'en-US')} / {billing === 'monthly' ? 'month' : 'year'}
+                      {polarConverted && <> (≈ {polarConverted})</>}{' '}
+                      — includes a {polarTrialLabel} free trial, then priced higher than the Card/UPI route
+                      above to cover Polar's processing fees.
+                      {!inIndia && ' Cash App Pay and Amazon Pay show automatically for US customers paying in USD.'}
+                      {inIndia && ' Cash App Pay and Amazon Pay are US/USD-only on Polar and will not appear for an India checkout.'}
                     </>
                   )}
                 </p>
@@ -654,11 +665,13 @@ export default function PricingPage() {
           </p>
           {POLAR_ROUTE_ENABLED && (
             <p>
-              Outside India, Card, Cash App Pay, or Amazon Pay via{' '}
+              A Card option via{' '}
               <a href="https://polar.sh" target="_blank" rel="noopener noreferrer" className="underline">Polar</a>{' '}
-              is also offered, at a higher price to cover Polar's processing fees — Cash App Pay and
-              Amazon Pay only appear automatically for customers paying in USD from the United States
-              (Amazon Pay also Germany), per Polar's own checkout.
+              is also offered (₹199/month or ₹1,249/year in India, $4.49/month or $14.99/year
+              elsewhere), at a higher price than the Kelviq route above to cover Polar's processing
+              fees, with a free trial (1 week monthly, 2 weeks yearly). Cash App Pay and Amazon Pay
+              only appear automatically for customers paying in USD from the United States (Amazon
+              Pay also Germany), per Polar's own checkout — they will not appear for an India checkout.
             </p>
           )}
         </div>

@@ -1,36 +1,46 @@
 // Run with: node --experimental-strip-types --test src/lib/__tests__/polarPricing.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computePolarGrossPrice, computePolarNetUsd, POLAR_FEE_PERCENT, POLAR_FEE_FIXED_USD } from '../polarPricing.ts';
+import {
+  computePolarNetUsd,
+  POLAR_FEE_PERCENT,
+  POLAR_FEE_FIXED_USD,
+  POLAR_PRICE_INR_MONTHLY,
+  POLAR_PRICE_INR_YEARLY,
+  POLAR_PRICE_USD_MONTHLY,
+  POLAR_PRICE_USD_YEARLY,
+  POLAR_TRIAL_MONTHLY_DAYS,
+  POLAR_TRIAL_YEARLY_DAYS,
+} from '../polarPricing.ts';
 
-test('computePolarGrossPrice: monthly $2.99 target net rounds to a clean .99 price point', () => {
-  const price = computePolarGrossPrice(2.99);
-  assert.ok(price > 2.99, 'Polar price must be higher than the base route to cover its extra fees');
-  assert.equal(Math.round((price % 1) * 100), 99, 'should land on a clean X.99 price point');
+test('the actual configured Polar prices are higher than the base route, as intended', () => {
+  assert.ok(POLAR_PRICE_INR_MONTHLY > 99, 'Polar INR monthly should exceed the base Rs99');
+  assert.ok(POLAR_PRICE_INR_YEARLY > 999, 'Polar INR yearly should exceed the base Rs999');
+  assert.ok(POLAR_PRICE_USD_MONTHLY > 2.99, 'Polar USD monthly should exceed the base $2.99');
+  assert.ok(POLAR_PRICE_USD_YEARLY > 12.99, 'Polar USD yearly should exceed the base $12.99');
 });
 
-test('computePolarGrossPrice: yearly $12.99 target net rounds to a clean .99 price point', () => {
-  const price = computePolarGrossPrice(12.99);
-  assert.ok(price > 12.99);
-  assert.equal(Math.round((price % 1) * 100), 99);
+test('trial lengths match the Polar dashboard: 1 week monthly, 2 weeks yearly', () => {
+  assert.equal(POLAR_TRIAL_MONTHLY_DAYS, 7);
+  assert.equal(POLAR_TRIAL_YEARLY_DAYS, 14);
 });
 
-test('computePolarNetUsd is the inverse of the fee formula (net received from a given gross charge)', () => {
-  const gross = 3.99;
+test('computePolarNetUsd on the real $4.49 monthly price, assumed Starter fee', () => {
+  const net = computePolarNetUsd(POLAR_PRICE_USD_MONTHLY);
+  const expected = Math.round((POLAR_PRICE_USD_MONTHLY * (1 - POLAR_FEE_PERCENT) - POLAR_FEE_FIXED_USD) * 100) / 100;
+  assert.equal(net, expected);
+  assert.ok(net > 0, 'net should be positive at this price point');
+});
+
+test('computePolarNetUsd on the real $14.99 yearly price, assumed Starter fee', () => {
+  const net = computePolarNetUsd(POLAR_PRICE_USD_YEARLY);
+  const expected = Math.round((POLAR_PRICE_USD_YEARLY * (1 - POLAR_FEE_PERCENT) - POLAR_FEE_FIXED_USD) * 100) / 100;
+  assert.equal(net, expected);
+  assert.ok(net > 0);
+});
+
+test('computePolarNetUsd is a pure function of its gross input and the fee constants', () => {
+  const gross = 9.99;
   const net = computePolarNetUsd(gross);
-  const expected = gross * (1 - POLAR_FEE_PERCENT) - POLAR_FEE_FIXED_USD;
-  assert.equal(net, Math.round(expected * 100) / 100);
-});
-
-test('the clean price point never nets less than the original target (rounding never shortchanges the business)', () => {
-  for (const target of [2.99, 5, 9.99, 12.99, 29.99]) {
-    const price = computePolarGrossPrice(target);
-    const actualNet = computePolarNetUsd(price);
-    assert.ok(actualNet >= target - 0.02, `net ${actualNet} should be >= target ${target} (within rounding)`);
-  }
-});
-
-test('amounts at or above $20 round to a clean whole-dollar price point', () => {
-  const price = computePolarGrossPrice(19.5);
-  assert.equal(price % 1, 0);
+  assert.equal(net, Math.round((gross * (1 - POLAR_FEE_PERCENT) - POLAR_FEE_FIXED_USD) * 100) / 100);
 });
