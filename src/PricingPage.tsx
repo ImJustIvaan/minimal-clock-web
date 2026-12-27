@@ -72,6 +72,25 @@ const UPI_MANDATE_MAX_INR = 15000;
 const POLAR_MONTHLY_PRICE = computePolarGrossPrice(PRICING.US.monthly);
 const POLAR_YEARLY_PRICE = computePolarGrossPrice(PRICING.US.yearly);
 
+// *** DISABLED — DO NOT FLIP WITHOUT RESOLVING THIS FIRST ***
+// The deployed polar-checkout function's own doc comment (read via the
+// Supabase MCP get_edge_function call, not changed by this commit) says
+// POLAR_PRODUCT_ID_MONTHLY/YEARLY are "the Product ID for the ₹499/month
+// price" / "₹3,599/year price" — i.e. INR, not USD, and not $3.99/$14.99.
+// That means clicking this button today would send the customer to a
+// Polar checkout charging a DIFFERENT amount (and currency) than what's
+// computed/shown above — exactly the "show one price, charge another"
+// failure this flag exists to prevent. There is no Polar dashboard/API
+// access in this session to confirm whether that product has since been
+// repriced to USD. Flip this to true only after either (a) confirming in
+// the Polar dashboard that POLAR_PRODUCT_ID_MONTHLY/YEARLY are now priced
+// in USD at amounts consistent with POLAR_MONTHLY_PRICE/POLAR_YEARLY_PRICE
+// above (adjusting the constants here to match if not), or (b) creating
+// new USD-priced Polar products and pointing the polar-checkout function's
+// env vars at them — both are live-billing changes the user needs to
+// authorise/perform themselves.
+const POLAR_ROUTE_ENABLED = false;
+
 export default function PricingPage() {
   const [isDarkMode] = useState(() => {
     try {
@@ -415,8 +434,12 @@ export default function PricingPage() {
                 ) : (
                   <>
                     <PaymentBadge icon={<CardIcon />} label="Card" className={isDarkMode ? 'border-zinc-700' : ''} />
-                    <PaymentBadge icon={<CashAppPayIcon />} label="Cash App Pay (US)" className={isDarkMode ? 'border-zinc-700' : ''} />
-                    <PaymentBadge icon={<AmazonPayIcon />} label="Amazon Pay (US)" className={isDarkMode ? 'border-zinc-700' : ''} />
+                    {POLAR_ROUTE_ENABLED && (
+                      <>
+                        <PaymentBadge icon={<CashAppPayIcon />} label="Cash App Pay (US)" className={isDarkMode ? 'border-zinc-700' : ''} />
+                        <PaymentBadge icon={<AmazonPayIcon />} label="Amazon Pay (US)" className={isDarkMode ? 'border-zinc-700' : ''} />
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -524,7 +547,7 @@ export default function PricingPage() {
               </button>
             </div>
 
-            {!inIndia && (
+            {!inIndia && POLAR_ROUTE_ENABLED && (
               <button
                 onClick={() => startPolarCheckout(billing)}
                 disabled={checkoutLoading !== null || polarLoading}
@@ -629,13 +652,15 @@ export default function PricingPage() {
             <a href="/terms" className="underline">Terms of Service</a> and{' '}
             <a href="/refund" className="underline">Refund Policy</a> for details.
           </p>
-          <p>
-            Outside India, Card, Cash App Pay, or Amazon Pay via{' '}
-            <a href="https://polar.sh" target="_blank" rel="noopener noreferrer" className="underline">Polar</a>{' '}
-            is also offered, at a higher price to cover Polar's processing fees — Cash App Pay and
-            Amazon Pay only appear automatically for customers paying in USD from the United States
-            (Amazon Pay also Germany), per Polar's own checkout.
-          </p>
+          {POLAR_ROUTE_ENABLED && (
+            <p>
+              Outside India, Card, Cash App Pay, or Amazon Pay via{' '}
+              <a href="https://polar.sh" target="_blank" rel="noopener noreferrer" className="underline">Polar</a>{' '}
+              is also offered, at a higher price to cover Polar's processing fees — Cash App Pay and
+              Amazon Pay only appear automatically for customers paying in USD from the United States
+              (Amazon Pay also Germany), per Polar's own checkout.
+            </p>
+          )}
         </div>
       </div>
 
