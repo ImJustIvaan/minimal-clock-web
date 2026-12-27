@@ -1,9 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Check, Clock } from 'lucide-react';
+import { Check, Clock, AlertTriangle } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { supabase } from './lib/supabaseClient';
 import { useAuth } from './lib/useAuth';
 import AuthModal from './components/AuthModal';
+import { CardIcon, UpiIcon, CashAppPayIcon, AmazonPayIcon, PaymentBadge } from './components/PaymentIcons';
+import { detectGeo, fetchUsdExchangeRate, formatCurrency, isIndia, roundForDisplay, type GeoInfo } from './lib/currency';
+import { computePolarGrossPrice } from './lib/polarPricing';
 
 function triggerWelcomeConfetti() {
   const duration = 3000;
@@ -47,6 +50,28 @@ const PRICING = {
   US: { currency: '$', monthly: 2.99, yearly: 12.99 },
 } as const;
 
+// UPI AutoPay (recurring mandate) e-mandates without Additional Factor of
+// Authentication are capped at this amount by NPCI's own rules — this is a
+// ceiling on what a bank/UPI app will ever LET a merchant collect per
+// mandate, not a price. We could not verify Kelviq's own hosted checkout
+// configuration for this account (no Kelviq dashboard/API access to the
+// checkout-page config in this session), so this is the generic NPCI
+// AutoPay ceiling, not a Kelviq-specific confirmed figure — flagged in the
+// warning copy itself ("your UPI app" sets this, not us) so it stays
+// accurate even if Kelviq's actual mandate request differs.
+const UPI_MANDATE_MAX_INR = 15000;
+
+// Resumed Polar integration (Card, and — for US customers — Cash App Pay /
+// Amazon Pay; see src/lib/polarPricing.ts for the fee math and its
+// documented limitation: Polar's exact fee tier for this org could not be
+// confirmed, since the Polar MCP connector requires an OAuth flow this
+// session cannot start). Offered only outside India: Polar's Cash App Pay
+// and Amazon Pay support is USD-only, US-based (confirmed against Polar's
+// own docs, December 2026) and this app's India pricing/flow stays on
+// Kelviq, unchanged.
+const POLAR_MONTHLY_PRICE = computePolarGrossPrice(PRICING.US.monthly);
+const POLAR_YEARLY_PRICE = computePolarGrossPrice(PRICING.US.yearly);
+
 export default function PricingPage() {
   const [isDarkMode] = useState(() => {
     try {
@@ -61,11 +86,14 @@ export default function PricingPage() {
   });
   const [method, setMethod] = useState<'card' | 'upi'>('card');
   const [showMethodModal, setShowMethodModal] = useState(false);
+  const [showMandateWarning, setShowMandateWarning] = useState(false);
+  const [polarLoading, setPolarLoading] = useState(false);
   const { user } = useAuth();
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState<'monthly' | 'yearly' | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
-  const [region, setRegion] = useState<'IN' | 'US'>('IN');
+  const [geo, setGeo] = useState<GeoInfo>({ countryCode: 'IN', currency: 'INR' });
+  const [usdRate, setUsdRate] = useState<number | null>(null);
   const [subscription, setSubscription] = useState<{ is_pro: boolean; plan: string | null; pro_until: string | null; gateway: string | null; billing_mode: string | null } | null>(null);
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
@@ -140,22 +168,41 @@ export default function PricingPage() {
     }
   };
 
-  // Best-effort client-side region guess, just for which price to display.
-  // Falls back to the India price silently on any failure/timeout.
+  // Best-effort client-side region guess, just for which price/flow to
+  // display — the checkout itself (Kelviq, resolving from the customer's
+  // IP server-side) remains the source of truth for what's actually
+  // charged. Falls back to showing India pricing silently on any
+  // failure/timeout, same as before.
   useEffect(() => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
-    fetch('https://ipapi.co/json/', { signal: controller.signal })
-      .then((res) => res.json())
-      .then((data) => { if (data?.country_code === 'US') setRegion('US'); })
-      .catch(() => {})
-      .finally(() => clearTimeout(timeout));
-    return () => { controller.abort(); clearTimeout(timeout); };
+    let cancelled = false;
+    detectGeo().then((g) => { if (!cancelled) setGeo(g); });
+    return () => { cancelled = true; };
   }, []);
 
-  const prices = PRICING[region];
+  const inIndia = isIndia(geo.countryCode);
+
+  // Non-India: fetch a USD -> local-currency rate for a DISPLAY-ONLY
+  // conversion of the US price. Never affects India, and never affects
+  // what's actually charged — see the disclaimer rendered near the price.
+  useEffect(() => {
+    if (inIndia || geo.currency.toUpperCase() === 'USD') { setUsdRate(geo.currency.toUpperCase() === 'USD' ? 1 : null); return; }
+    let cancelled = false;
+    fetchUsdExchangeRate(geo.currency).then((rate) => { if (!cancelled) setUsdRate(rate); });
+    return () => { cancelled = true; };
+  }, [inIndia, geo.currency]);
+
+  const prices = inIndia ? PRICING.IN : PRICING.US;
   const monthlyEquivalent = prices.yearly / 12;
   const savingsPct = Math.round((1 - monthlyEquivalent / prices.monthly) * 100);
+
+  // For non-India, convert the US price into the visitor's local currency
+  // for display, clearly labeled as approximate/converted (the actual
+  // charge currency/amount is resolved by Kelviq itself, same as before).
+  const showConvertedPrice = !inIndia && geo.currency.toUpperCase() !== 'USD' && usdRate != null;
+  function convertedPriceLabel(usdAmount: number): string | null {
+    if (!showConvertedPrice || usdRate == null) return null;
+    return formatCurrency(roundForDisplay(usdAmount * usdRate, geo.currency), geo.currency);
+  }
 
   // `planOverride`/`methodOverride` let the manual-billing renew buttons
   // start a specific plan's checkout directly, regardless of the toggles
@@ -179,6 +226,27 @@ export default function PricingPage() {
     } catch {
       setCheckoutError("Couldn't start checkout. Please try again in a moment, or email us.");
       setCheckoutLoading(null);
+    }
+  };
+
+  // Resumed Polar route (Card / Cash App Pay / Amazon Pay, non-India only).
+  // Reuses the polar-checkout Edge Function exactly as already deployed —
+  // see src/lib/polarPricing.ts for why the price shown here may not
+  // exactly match what the existing Polar product is configured to charge
+  // (that product's own price was not changed by this session; see the
+  // final report for the reconciliation this needs before go-live).
+  const startPolarCheckout = async (planOverride?: 'monthly' | 'yearly') => {
+    setCheckoutError(null);
+    if (!user) { setShowAuthModal(true); return; }
+    const plan = planOverride ?? billing;
+    setPolarLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('polar-checkout', { body: { plan } });
+      if (error || !data?.url) throw error || new Error('No checkout URL returned');
+      window.location.href = data.url;
+    } catch {
+      setCheckoutError("Couldn't start checkout. Please try again in a moment, or email us.");
+      setPolarLoading(false);
     }
   };
 
@@ -325,12 +393,33 @@ export default function PricingPage() {
                 </span>
                 <span className={`text-sm ${muted}`}> / {billing === 'monthly' ? 'month' : 'year'}</span>
               </div>
+              {showConvertedPrice && (
+                <p className={`text-xs mb-1 ${muted}`}>
+                  ≈ {convertedPriceLabel(billing === 'monthly' ? prices.monthly : prices.yearly)} — converted for display;
+                  you're charged in USD, exact amount shown at checkout.
+                </p>
+              )}
               {billing === 'yearly' && (
                 <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-5">
                   Equivalent to {prices.currency}{monthlyEquivalent.toFixed(2)}/month — save about {savingsPct}% vs. monthly
                 </p>
               )}
               {billing === 'monthly' && <div className="mb-5" />}
+
+              <div className="flex flex-wrap gap-2 mb-6">
+                {inIndia ? (
+                  <>
+                    <PaymentBadge icon={<CardIcon />} label="Card" className={isDarkMode ? 'border-zinc-700' : ''} />
+                    <PaymentBadge icon={<UpiIcon />} label="UPI" className={isDarkMode ? 'border-zinc-700' : ''} />
+                  </>
+                ) : (
+                  <>
+                    <PaymentBadge icon={<CardIcon />} label="Card" className={isDarkMode ? 'border-zinc-700' : ''} />
+                    <PaymentBadge icon={<CashAppPayIcon />} label="Cash App Pay (US)" className={isDarkMode ? 'border-zinc-700' : ''} />
+                    <PaymentBadge icon={<AmazonPayIcon />} label="Amazon Pay (US)" className={isDarkMode ? 'border-zinc-700' : ''} />
+                  </>
+                )}
+              </div>
 
               <p className={`text-xs mb-4 ${muted}`}>Everything in Free, plus:</p>
               <ul className="space-y-3 mb-8 flex-1">
@@ -398,11 +487,22 @@ export default function PricingPage() {
             </p>
             <div className="grid sm:grid-cols-2 gap-4">
               <button
-                onClick={() => { setMethod('card'); startCheckout(billing, 'card'); }}
+                onClick={() => {
+                  setMethod('card');
+                  // India: this recurring charge is commonly set up via a
+                  // UPI AutoPay mandate at Kelviq's own checkout, not just a
+                  // card — show the mandate-ceiling warning first (see
+                  // requirement: never for non-India).
+                  if (inIndia) setShowMandateWarning(true);
+                  else startCheckout(billing, 'card');
+                }}
                 disabled={checkoutLoading !== null}
                 className={`text-left p-5 rounded-2xl border-2 transition-colors disabled:opacity-50 cursor-pointer ${isDarkMode ? 'border-zinc-700 hover:border-zinc-50' : 'border-zinc-200 hover:border-zinc-900'}`}
               >
-                <div className="font-semibold mb-1">Card</div>
+                <div className="font-semibold mb-1 flex items-center gap-2">
+                  <CardIcon />
+                  <span>{inIndia ? 'Auto-renew (Card / UPI AutoPay)' : 'Card'}</span>
+                </div>
                 <p className={`text-xs leading-relaxed ${muted}`}>
                   Auto-renews every {billing === 'monthly' ? 'month' : 'year'} until you cancel.
                   No need to remember to renew.
@@ -413,13 +513,40 @@ export default function PricingPage() {
                 disabled={checkoutLoading !== null}
                 className={`text-left p-5 rounded-2xl border-2 transition-colors disabled:opacity-50 cursor-pointer ${isDarkMode ? 'border-zinc-700 hover:border-zinc-50' : 'border-zinc-200 hover:border-zinc-900'}`}
               >
-                <div className="font-semibold mb-1">UPI</div>
+                <div className="font-semibold mb-1 flex items-center gap-2">
+                  <UpiIcon />
+                  <span>UPI (one-time)</span>
+                </div>
                 <p className={`text-xs leading-relaxed ${muted}`}>
                   One-time payment, no autopay mandate. Does <strong className="text-current">not</strong> auto-renew
                   — you'll renew it manually from this page.
                 </p>
               </button>
             </div>
+
+            {!inIndia && (
+              <button
+                onClick={() => startPolarCheckout(billing)}
+                disabled={checkoutLoading !== null || polarLoading}
+                className={`mt-4 w-full text-left p-5 rounded-2xl border-2 transition-colors disabled:opacity-50 cursor-pointer ${isDarkMode ? 'border-zinc-700 hover:border-zinc-50' : 'border-zinc-200 hover:border-zinc-900'}`}
+              >
+                <div className="font-semibold mb-1 flex items-center gap-2 flex-wrap">
+                  <CardIcon /><CashAppPayIcon /><AmazonPayIcon />
+                  <span>Card, Cash App Pay, or Amazon Pay (via Polar)</span>
+                </div>
+                <p className={`text-xs leading-relaxed ${muted}`}>
+                  {polarLoading ? 'Starting…' : (
+                    <>
+                      ${billing === 'monthly' ? POLAR_MONTHLY_PRICE.toFixed(2) : POLAR_YEARLY_PRICE.toFixed(2)} / {billing === 'monthly' ? 'month' : 'year'}{' '}
+                      — priced higher than the Card/UPI route above to cover Polar's processing fees
+                      (estimated; see Pricing FAQ below). Cash App Pay and Amazon Pay show automatically
+                      for US customers paying in USD.
+                    </>
+                  )}
+                </p>
+              </button>
+            )}
+
             {checkoutLoading !== null && <p className={`text-xs mt-4 text-center ${muted}`}>Starting checkout…</p>}
             {checkoutError && <p className="text-xs text-red-500 mt-4 text-center">{checkoutError}</p>}
             <button
@@ -433,6 +560,57 @@ export default function PricingPage() {
         </div>
       )}
 
+      {showMandateWarning && inIndia && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setShowMandateWarning(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`max-w-md w-full p-6 sm:p-8 rounded-3xl shadow-2xl my-auto ${isDarkMode ? 'bg-zinc-900 text-zinc-50' : 'bg-white text-zinc-900'}`}
+          >
+            <div className="flex items-center gap-2 mb-3">
+              <AlertTriangle size={20} className="text-amber-500 shrink-0" />
+              <h2 className="text-lg font-bold tracking-tight">Before you set up auto-renew</h2>
+            </div>
+            <p className="text-sm leading-relaxed mb-3">
+              Your bank or UPI app may show a maximum authorisation limit of up to{' '}
+              <strong className="text-current">₹{UPI_MANDATE_MAX_INR.toLocaleString('en-IN')}</strong> when you approve
+              this mandate.
+            </p>
+            <p className="text-sm leading-relaxed mb-3">
+              That ₹{UPI_MANDATE_MAX_INR.toLocaleString('en-IN')} is just the <strong className="text-current">ceiling your
+              bank allows</strong> for this type of mandate — it is <strong className="text-current">not the price</strong> and
+              you will <strong className="text-current">not be charged that amount now or ever</strong>.
+            </p>
+            <p className="text-sm leading-relaxed mb-6">
+              We will only actually charge{' '}
+              <strong className="text-current">₹{billing === 'monthly' ? PRICING.IN.monthly : PRICING.IN.yearly}
+                {billing === 'monthly' ? '/month' : '/year'}</strong>
+              {billing === 'monthly'
+                ? ` (or ₹${PRICING.IN.yearly}/year if you switch to yearly billing).`
+                : ` (or ₹${PRICING.IN.monthly}/month if you switch to monthly billing).`}
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                onClick={() => { setShowMandateWarning(false); startCheckout(billing, 'card'); }}
+                disabled={checkoutLoading !== null}
+                className="text-center py-3 rounded-xl bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
+              >
+                {checkoutLoading !== null ? 'Starting…' : 'I understand, continue'}
+              </button>
+              <button
+                onClick={() => setShowMandateWarning(false)}
+                disabled={checkoutLoading !== null}
+                className="text-center py-2 font-medium text-sm opacity-50 hover:opacity-80 transition-opacity cursor-pointer disabled:opacity-30"
+              >
+                Go back
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="max-w-2xl mx-auto px-6 pb-10">
         <div className={`border rounded-2xl p-6 text-sm leading-relaxed ${card} ${muted}`}>
           <p className="mb-2">
@@ -442,13 +620,21 @@ export default function PricingPage() {
             are processed by{' '}
             <a href="https://kelviq.com" target="_blank" rel="noopener noreferrer" className="underline">Kelviq</a>.
           </p>
-          <p>
-            Prices are shown in Indian Rupees (INR) or US Dollars (USD) based on your location,
-            and may differ slightly from what's shown here with taxes included at checkout.
-            Card payments renew automatically until cancelled; UPI payments are one-time and
-            renew manually — see the{' '}
+          <p className="mb-2">
+            India sees INR pricing; everywhere else sees the US Dollar price, converted into your
+            local currency for display only — the actual charge is in USD (resolved by Kelviq from
+            your location) and may differ slightly from the converted figure shown, with taxes
+            included at checkout. Card payments renew automatically until cancelled; UPI payments
+            are one-time and renew manually — see the{' '}
             <a href="/terms" className="underline">Terms of Service</a> and{' '}
             <a href="/refund" className="underline">Refund Policy</a> for details.
+          </p>
+          <p>
+            Outside India, Card, Cash App Pay, or Amazon Pay via{' '}
+            <a href="https://polar.sh" target="_blank" rel="noopener noreferrer" className="underline">Polar</a>{' '}
+            is also offered, at a higher price to cover Polar's processing fees — Cash App Pay and
+            Amazon Pay only appear automatically for customers paying in USD from the United States
+            (Amazon Pay also Germany), per Polar's own checkout.
           </p>
         </div>
       </div>
